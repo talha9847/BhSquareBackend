@@ -1009,3 +1009,25 @@ ON blog_post_tags(tag_id);
 CREATE INDEX idx_blog_takeaways_blog
 ON blog_takeaways(blog_id, sort_order);
 
+
+
+
+
+CREATE TABLE phase_type (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL UNIQUE
+);
+
+INSERT INTO phase_type (name)
+VALUES ('Residential 1 phase');
+
+ALTER TABLE estimation
+ADD COLUMN phase_type_id INTEGER;
+
+UPDATE estimation
+SET phase_type_id = 1;
+
+ALTER TABLE estimation
+ADD CONSTRAINT fk_estimation_phase_type
+FOREIGN KEY (phase_type_id)
+REFERENCES phase_type(id);

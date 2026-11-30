@@ -21,6 +21,9 @@ const Estimation = sequelize.define(
       onDelete: "RESTRICT",
       onUpdate: "CASCADE",
     },
+    phase_type_id: {
+      type: DataTypes.INTEGER,
+    },
 
     name: {
       type: DataTypes.STRING(255),

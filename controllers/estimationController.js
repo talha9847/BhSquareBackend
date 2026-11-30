@@ -2,7 +2,9 @@ const estimationService = require("../services/estimationService");
 
 async function getEstimations(req, res) {
   try {
-    const result = await estimationService.getEstimations();
+    const { id } = req.params;
+    console.log(id);
+    const result = await estimationService.getEstimations(id);
 
     return res.status(200).json({
       success: true,
@@ -36,7 +38,7 @@ async function getEstimationTypes(req, res) {
 
 async function addEstimation(req, res) {
   try {
-    const { type_id, name, qty, price, gst } = req.body;
+    const { type_id, name, qty, price, gst, phase_type_id } = req.body;
 
     const result = await estimationService.addEstimation({
       type_id,
@@ -44,6 +46,7 @@ async function addEstimation(req, res) {
       qty,
       price,
       gst,
+      phase_type_id,
     });
 
     return res.status(201).json({
@@ -89,11 +92,14 @@ async function generateEstimation(req, res) {
     const { panel_qty, panel_wattage, panel_rate_per_watt, inverter_wattage } =
       req.body;
 
+    const { id } = req.params;
+
     const result = await estimationService.generateEstimation({
       panel_qty,
       panel_wattage,
       panel_rate_per_watt,
       inverter_wattage,
+      id,
     });
 
     return res.status(200).json({

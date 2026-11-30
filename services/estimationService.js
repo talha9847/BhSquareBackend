@@ -8,10 +8,13 @@ const { Inventory } = require("../models/inventoryModel");
 const { Inverter } = require("../models/inverterModel");
 const { Op } = require("sequelize");
 
-async function getEstimations() {
+async function getEstimations(id) {
   try {
     const estimations = await Estimation.findAll({
       attributes: ["id", "type_id", "name", "qty", "price", "gst"],
+      where: {
+        phase_type_id: id,
+      },
       include: [
         {
           model: EstimationType,
@@ -43,7 +46,7 @@ async function getEstimationTypes() {
 
 async function addEstimation(data) {
   try {
-    const { type_id, name, qty, price, gst } = data;
+    const { type_id, name, qty, price, gst, phase_type_id } = data;
 
     // Check estimation type exists
     const estimationType = await EstimationType.findByPk(type_id);
@@ -58,6 +61,7 @@ async function addEstimation(data) {
       qty,
       price,
       gst,
+      phase_type_id,
     });
 
     return estimation;
@@ -100,8 +104,13 @@ async function updateEstimation(id, data) {
 
 async function generateEstimation(data) {
   try {
-    const { panel_qty, panel_wattage, panel_rate_per_watt, inverter_wattage } =
-      data;
+    const {
+      panel_qty,
+      panel_wattage,
+      panel_rate_per_watt,
+      inverter_wattage,
+      id,
+    } = data;
 
     // --------------------------------
     // Validate input
@@ -148,6 +157,9 @@ async function generateEstimation(data) {
     // --------------------------------
     const estimations = await Estimation.findAll({
       attributes: ["id", "type_id", "name", "qty", "price", "gst"],
+      where: {
+        phase_type_id: id,
+      },
       include: [
         {
           model: EstimationType,

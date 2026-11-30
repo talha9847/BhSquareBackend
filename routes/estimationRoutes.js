@@ -5,7 +5,7 @@ const middleware = require("../middlewares/authMiddleware");
 const estimationController = require("../controllers/estimationController");
 
 router.get(
-  "/getEstimations",
+  "/getEstimations/:id",
   middleware.authMiddleware(["admin"]),
   estimationController.getEstimations,
 );
@@ -31,7 +31,7 @@ router.put(
 );
 
 router.post(
-  "/generateEstimation",
+  "/generateEstimation/:id",
   middleware.authMiddleware(["admin"]),
   estimationController.generateEstimation,
 );
