@@ -1454,8 +1454,9 @@ async function getLoanData() {
       where: {
         loan_status: {
           [Op.in]: ["pending", "required"],
-        }, // ✅ only pending loans
+        },
       },
+
       attributes: ["id", "loan_status", "status"],
 
       include: [
@@ -1463,11 +1464,25 @@ async function getLoanData() {
           model: Customer,
           as: "customer",
           attributes: ["id", "status"],
+
           include: [
             {
               model: Lead,
               as: "lead",
               attributes: ["id", "customer_name", "contact_number", "address"],
+            },
+            {
+              model: CustomerRegistration,
+              as: "registration",
+              attributes: ["id", "customer_id"],
+
+              include: [
+                {
+                  model: FileGeneration,
+                  as: "file_generation",
+                  attributes: ["id", "cs_no"],
+                },
+              ],
             },
           ],
         },

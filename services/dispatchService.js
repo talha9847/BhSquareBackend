@@ -35,6 +35,18 @@ async function getAllDispatches() {
                 "installation_type",
               ],
             },
+            {
+              model: CustomerRegistration,
+              as: "registration",
+              attributes: ["id", "customer_id"],
+              include: [
+                {
+                  model: FileGeneration,
+                  as: "file_generation",
+                  attributes: ["id", "cs_no"],
+                },
+              ],
+            },
           ],
         },
         {
@@ -55,18 +67,22 @@ async function getAllDispatches() {
       id: d.id,
       customer_id: d.customer_id,
 
-      // ✅ NEW
       driver_id: d.driver_id || null,
       car_id: d.car_id || null,
-      lead_id: d.customer.lead.id,
+
+      lead_id: d.customer?.lead?.id || null,
       customer_name: d.customer?.lead?.customer_name || null,
       address: d.customer?.lead?.address || null,
       contact: d.customer?.lead?.contact_number || null,
+
+      // CS Number
+      cs_no: d.customer?.registration?.file_generation?.cs_no || null,
 
       driver_name: d.driver?.name || null,
       vehicle: d.car ? `${d.car.name} (${d.car.number})` : null,
 
       status: d.status || null,
+
       date: d.created_at
         ? new Date(d.created_at).toLocaleDateString("en-GB", {
             day: "2-digit",
