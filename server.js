@@ -79,7 +79,7 @@ async function bootstrap() {
   try {
     // Start WhatsApp (restores from DB if creds exist, else shows QR)
     if (process.env.NODE_ENV != "development") {
-      const status = await startWhatsAppSession();
+      // const status = await startWhatsAppSession();
     }
     const [result] = await sequelize.query(`
         SELECT
