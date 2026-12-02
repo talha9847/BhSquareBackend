@@ -300,6 +300,73 @@ const getAllAgencyInventory = async (req, res) => {
   }
 };
 
+async function createPhaseType(req, res) {
+  try {
+    const phaseType = await estimationService.addPhaseType(req.body);
+
+    return res.status(201).json({
+      success: true,
+      data: phaseType,
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message: error.message,
+    });
+  }
+}
+
+async function updatePhaseType(req, res) {
+  try {
+    const { id } = req.params;
+
+    const updated = await estimationService.updatePhaseType(id, req.body);
+
+    return res.status(200).json({
+      success: true,
+      data: updated,
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message: error.message,
+    });
+  }
+}
+
+async function deletePhaseType(req, res) {
+  try {
+    const { id } = req.params;
+
+    await estimationService.deletePhaseType(id);
+
+    return res.status(200).json({
+      success: true,
+      message: "Phase type deleted successfully",
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message: error.message,
+    });
+  }
+}
+
+async function getAllPhaseTypes(req, res) {
+  try {
+    const phaseTypes = await estimationService.getAllPhaseTypes();
+
+    return res.status(200).json({
+      success: true,
+      data: phaseTypes,
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message: error.message,
+    });
+  }
+}
 module.exports = {
   getEstimations,
   getEstimationTypes,
@@ -316,4 +383,8 @@ module.exports = {
   getAllAgencies,
   createAgencyInventory,
   getAllAgencyInventory,
+  createPhaseType,
+  updatePhaseType,
+  deletePhaseType,
+  getAllPhaseTypes,
 };

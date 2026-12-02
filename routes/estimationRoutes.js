@@ -89,4 +89,27 @@ router.get(
   estimationController.getAllAgencyInventory,
 );
 
+router.post(
+  "/createPhaseType",
+  middleware.authMiddleware(["admin"]),
+  estimationController.createPhaseType,
+);
+
+router.put(
+  "/updatePhaseType/:id",
+  middleware.authMiddleware(["admin"]),
+  estimationController.updatePhaseType,
+);
+
+router.delete(
+  "/deletePhaseType/:id",
+  middleware.authMiddleware(["admin"]),
+  estimationController.deletePhaseType,
+);
+
+router.get(
+  "/getAllPhaseTypes",
+  middleware.authMiddleware(["admin"]),
+  estimationController.getAllPhaseTypes,
+);
 module.exports = router;

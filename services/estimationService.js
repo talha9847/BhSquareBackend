@@ -7,6 +7,7 @@ const { EstimationType } = require("../models/estimationTypeModel");
 const { Inventory } = require("../models/inventoryModel");
 const { Inverter } = require("../models/inverterModel");
 const { Op } = require("sequelize");
+const { PhaseType } = require("../models/phaseTypeModel");
 
 async function getEstimations(id) {
   try {
@@ -592,6 +593,109 @@ const getAllAgencyInventory = async () => {
   }
 };
 
+async function addPhaseType(data) {
+  try {
+    const { name } = data;
+
+    if (!name || !name.trim()) {
+      throw new Error("Phase type name is required");
+    }
+
+    const existing = await PhaseType.findOne({
+      where: sequelize.where(
+        sequelize.fn("LOWER", sequelize.col("name")),
+        name.trim().toLowerCase(),
+      ),
+    });
+
+    if (existing) {
+      throw new Error("Phase type already exists");
+    }
+
+    const phaseType = await PhaseType.create({
+      name: name.trim().toUpperCase(),
+    });
+
+    return phaseType;
+  } catch (error) {
+    throw error;
+  }
+}
+
+async function updatePhaseType(id, data) {
+  try {
+    const { name } = data;
+
+    if (!id) {
+      throw new Error("Phase type id is required");
+    }
+
+    if (!name || !name.trim()) {
+      throw new Error("Phase type name is required");
+    }
+
+    const phaseType = await PhaseType.findByPk(id);
+
+    if (!phaseType) {
+      throw new Error("Phase type not found");
+    }
+
+    const existing = await PhaseType.findOne({
+      where: sequelize.where(
+        sequelize.fn("LOWER", sequelize.col("name")),
+        name.trim().toLowerCase(),
+      ),
+    });
+
+    if (existing && existing.id !== Number(id)) {
+      throw new Error("Phase type already exists");
+    }
+
+    await phaseType.update({
+      name: name.trim().toUpperCase(),
+    });
+
+    return phaseType;
+  } catch (error) {
+    throw error;
+  }
+}
+
+async function deletePhaseType(id) {
+  try {
+    if (!id) {
+      throw new Error("Phase type id is required");
+    }
+
+    const phaseType = await PhaseType.findByPk(id);
+
+    if (!phaseType) {
+      throw new Error("Phase type not found");
+    }
+
+    // Add a usage check here if phase types are referenced
+    // by another table.
+
+    await phaseType.destroy();
+
+    return true;
+  } catch (error) {
+    throw error;
+  }
+}
+
+async function getAllPhaseTypes() {
+  try {
+    const phaseTypes = await PhaseType.findAll({
+      attributes: ["id", "name"],
+      order: [["name", "ASC"]],
+    });
+
+    return phaseTypes;
+  } catch (error) {
+    throw error;
+  }
+}
 module.exports = {
   getEstimations,
   getEstimationTypes,
@@ -608,4 +712,8 @@ module.exports = {
   getAllAgencies,
   createAgencyInventory,
   getAllAgencyInventory,
+  addPhaseType,
+  updatePhaseType,
+  deletePhaseType,
+  getAllPhaseTypes,
 };
