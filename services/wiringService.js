@@ -80,12 +80,12 @@ async function getWiringCustomerDetails() {
       include: [
         {
           model: Customer,
-          as: "customerForWiring", // 👈 matches Wiring.belongsTo(Customer) alias
+          as: "customerForWiring",
           attributes: ["id", "lead_id"],
           include: [
             {
               model: Lead,
-              as: "lead", // 👈 matches Customer.belongsTo(Lead) alias
+              as: "lead",
               attributes: [
                 "id",
                 "customer_name",
@@ -94,11 +94,23 @@ async function getWiringCustomerDetails() {
                 "installation_type",
               ],
             },
+            {
+              model: CustomerRegistration,
+              as: "registration",
+              attributes: ["id", "customer_id"],
+              include: [
+                {
+                  model: FileGeneration,
+                  as: "file_generation",
+                  attributes: ["id", "cs_no"],
+                },
+              ],
+            },
           ],
         },
         {
           model: Technician,
-          as: "technician", // 👈 matches Wiring.belongsTo(Technician) alias
+          as: "technician",
           attributes: ["id", "name"],
         },
       ],
@@ -112,6 +124,7 @@ async function getWiringCustomerDetails() {
       wiring_status: w.status,
       customer_id: w.customer_id,
       lead_id: w.customerForWiring?.lead?.id || null,
+      cs_no: w.customerForWiring?.registration?.file_generation?.cs_no || null,
       customer_name: w.customerForWiring?.lead?.customer_name || null,
       contact_number: w.customerForWiring?.lead?.contact_number || null,
       address: w.customerForWiring?.lead?.address || null,

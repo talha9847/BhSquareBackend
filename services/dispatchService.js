@@ -248,6 +248,18 @@ async function getAllFabrications() {
                 "installation_type",
               ],
             },
+            {
+              model: CustomerRegistration,
+              as: "registration",
+              attributes: ["id", "customer_id"],
+              include: [
+                {
+                  model: FileGeneration,
+                  as: "file_generation",
+                  attributes: ["id", "cs_no"],
+                },
+              ],
+            },
           ],
         },
         {
@@ -269,6 +281,7 @@ async function getAllFabrications() {
       address: f.customer?.lead?.address || null,
       fabricator_id: f.fabricator_id,
       fabricator_name: f.fabricator?.name || null,
+      cs_no: f.customer?.registration?.file_generation?.cs_no || null,
       status: f.status,
       created_at: f.created_at,
       updated_at: f.updated_at,

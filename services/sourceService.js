@@ -198,11 +198,23 @@ async function getFinalStageCustomers() {
                 "installation_type",
               ],
             },
+            {
+              model: CustomerRegistration,
+              as: "registration",
+              attributes: ["id", "customer_id"],
+              include: [
+                {
+                  model: FileGeneration,
+                  as: "file_generation",
+                  attributes: ["id", "cs_no"],
+                },
+              ],
+            },
           ],
         },
         {
           model: Supervisor,
-          as: "supervisor", // ✅ IMPORTANT (must match association alias)
+          as: "supervisor",
           attributes: ["id", "name"],
         },
       ],
@@ -220,7 +232,7 @@ async function getFinalStageCustomers() {
 
       supervisor_id: f.supervisor?.id || null,
       supervisor_name: f.supervisor?.name || null,
-
+      cs_no: f.customer?.registration?.file_generation?.cs_no || null,
       file_uploaded: f.file_uploaded,
       file_approved: f.file_approved,
       inspection: f.inspection,
@@ -1535,6 +1547,18 @@ async function getCompletionReport({ startDate, endDate }) {
               as: "lead",
               attributes: ["id", "customer_name", "contact_number", "address"],
             },
+            {
+              model: CustomerRegistration,
+              as: "registration",
+              attributes: ["id", "customer_id"],
+              include: [
+                {
+                  model: FileGeneration,
+                  as: "file_generation",
+                  attributes: ["id", "cs_no"],
+                },
+              ],
+            },
           ],
         },
       ],
@@ -1552,7 +1576,7 @@ async function getCompletionReport({ startDate, endDate }) {
       customer_name: c.customer?.lead?.customer_name || null,
       contact: c.customer?.lead?.contact_number || null,
       address: c.customer?.lead?.address || null,
-
+      cs_no: c.customer?.registration?.file_generation?.cs_no || null,
       kit_cost: Number(c.kit_cost || 0),
       wire_cost: Number(c.wire_cost || 0),
       extra_cost: Number(c.extra_cost || 0),
@@ -1602,13 +1626,25 @@ async function getCompletionSummary({ startDate, endDate }) {
                 "customer_name",
                 "contact_number",
                 "address",
-                "total_capacity", // ✅ from leads table
+                "total_capacity",
               ],
               include: [
                 {
                   model: Source,
-                  as: "source", // must match your association alias
+                  as: "source",
                   attributes: ["id", "name"],
+                },
+              ],
+            },
+            {
+              model: CustomerRegistration,
+              as: "registration",
+              attributes: ["id", "customer_id"],
+              include: [
+                {
+                  model: FileGeneration,
+                  as: "file_generation",
+                  attributes: ["id", "cs_no"],
                 },
               ],
             },
@@ -1628,7 +1664,7 @@ async function getCompletionSummary({ startDate, endDate }) {
       customer_name: c.customer?.lead?.customer_name || null,
       mobile: c.customer?.lead?.contact_number || null,
       address: c.customer?.lead?.address || null,
-
+      cs_no: c.customer?.registration?.file_generation?.cs_no || null,
       sourceId: c.customer?.lead?.source?.id || null,
       sourceName: c.customer?.lead?.source?.name || null,
 
@@ -1746,6 +1782,8 @@ async function completeFinalStage(finalStageId, customerId, leadId) {
 }
 
 const { SiteSupervisor } = require("../models/siteSupervisorModel");
+const { FileGeneration } = require("../models/fileGenerationModel");
+const { CustomerRegistration } = require("../models/customerRegistrationModel");
 
 // CREATE
 async function addSiteSupervisor(name) {
