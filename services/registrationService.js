@@ -307,6 +307,7 @@ async function completeRegistration(
 ) {
   const t = await sequelize.transaction();
 
+  console.log(loanRequired);
   try {
     // 1️⃣ Find registration
     const registration = await CustomerRegistration.findOne({
@@ -400,6 +401,11 @@ async function completeRegistration(
         },
         { transaction: t },
       );
+
+      await kit.update(
+        { loan_status: "pending", file_gen: "partial" },
+        { transaction: t },
+      );
     } else if (!kit) {
       kit = await KitReady.create(
         {
@@ -411,11 +417,6 @@ async function completeRegistration(
         { transaction: t },
       );
     }
-
-    await kit.update(
-      { loan_status: "pending", file_gen: "partial" },
-      { transaction: t },
-    );
 
     if (loanRequired) {
       // 4️⃣ Update stage
