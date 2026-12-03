@@ -594,6 +594,8 @@ const getAllAgencyInventory = async () => {
 };
 
 async function addPhaseType(data) {
+  const t = await sequelize.transaction();
+
   try {
     const { name } = data;
 
@@ -601,23 +603,64 @@ async function addPhaseType(data) {
       throw new Error("Phase type name is required");
     }
 
+    const trimmedName = name.trim();
+
+    // 1. Check duplicate
     const existing = await PhaseType.findOne({
       where: sequelize.where(
         sequelize.fn("LOWER", sequelize.col("name")),
-        name.trim().toLowerCase(),
+        trimmedName.toLowerCase(),
       ),
+      transaction: t,
     });
 
     if (existing) {
       throw new Error("Phase type already exists");
     }
 
-    const phaseType = await PhaseType.create({
-      name: name.trim().toUpperCase(),
-    });
+    // 2. Create phase type
+    const phaseType = await PhaseType.create(
+      {
+        name: trimmedName.toUpperCase(),
+      },
+      { transaction: t },
+    );
+
+    // 3. Copy estimations from phase_type_id = 1
+    await sequelize.query(
+      `
+        INSERT INTO estimation (
+          type_id,
+          name,
+          qty,
+          price,
+          gst,
+          phase_type_id
+        )
+        SELECT
+          type_id,
+          name,
+          qty,
+          price,
+          gst,
+          :newPhaseTypeId
+        FROM estimation
+        WHERE phase_type_id = 1
+      `,
+      {
+        replacements: {
+          newPhaseTypeId: phaseType.id,
+        },
+        transaction: t,
+      },
+    );
+
+    // 4. Commit
+    await t.commit();
 
     return phaseType;
   } catch (error) {
+    await t.rollback();
     throw error;
   }
 }

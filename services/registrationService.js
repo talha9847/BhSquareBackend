@@ -72,12 +72,19 @@ async function getCustomersWithSummary() {
               [Op.in]: ["pending", "approved"],
             },
           },
+          include: [
+            {
+              model: FileGeneration,
+              as: "file_generation",
+              attributes: ["id", "cs_no"],
+            },
+          ],
         },
         {
           model: Loan,
           as: "loans",
-          attributes: ["id"], // only need id
-          required: false, // important
+          attributes: ["id"],
+          required: false,
         },
       ],
 

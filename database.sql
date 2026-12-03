@@ -1031,3 +1031,9 @@ ALTER TABLE estimation
 ADD CONSTRAINT fk_estimation_phase_type
 FOREIGN KEY (phase_type_id)
 REFERENCES phase_type(id);
+
+
+
+ALTER TABLE estimation
+ADD CONSTRAINT unique_estimation_type_name_phase
+UNIQUE (type_id, name, phase_type_id);
