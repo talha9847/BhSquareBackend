@@ -1043,3 +1043,6 @@ UNIQUE (type_id, name, phase_type_id);
 
 ALTER TABLE dispatch
 ADD COLUMN date DATE DEFAULT CURRENT_DATE;
+
+ALTER TABLE fabrication
+ADD COLUMN date DATE DEFAULT CURRENT_DATE;

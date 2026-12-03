@@ -157,7 +157,7 @@ async function updateFabrication(req, res) {
 
 async function updateFabricatorViaId(req, res) {
   try {
-    const { customer_id, fabricator_id } = req.body;
+    const { customer_id, fabricator_id, date } = req.body;
 
     if (!customer_id || !fabricator_id) {
       return res.status(400).json({
@@ -169,6 +169,7 @@ async function updateFabricatorViaId(req, res) {
     const result = await dispatchService.assignFabricatorByCustomerId({
       customer_id,
       fabricator_id,
+      date,
     });
 
     if (!result.success) {

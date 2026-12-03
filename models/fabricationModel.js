@@ -19,6 +19,11 @@ const Fabrication = sequelize.define(
       type: DataTypes.INTEGER,
       allowNull: true,
     },
+    date: {
+      type: DataTypes.DATEONLY,
+      allowNull: false,
+      defaultValue: DataTypes.NOW,
+    },
 
     status: {
       type: DataTypes.ENUM("pending", "done"),

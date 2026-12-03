@@ -282,6 +282,7 @@ async function getAllFabrications() {
       contact_number: f.customer?.lead?.contact_number || null,
       address: f.customer?.lead?.address || null,
       fabricator_id: f.fabricator_id,
+      date: f.date,
       fabricator_name: f.fabricator?.name || null,
       cs_no: f.customer?.registration?.file_generation?.cs_no || null,
       status: f.status,
@@ -464,8 +465,13 @@ async function updateFabricationByCustomerId({ customer_id }) {
   }
 }
 
-async function assignFabricatorByCustomerId({ customer_id, fabricator_id }) {
+async function assignFabricatorByCustomerId({
+  customer_id,
+  fabricator_id,
+  date,
+}) {
   const t = await sequelize.transaction();
+
   try {
     // 1️⃣ Find the fabrication record by customer_id
     const fabrication = await Fabrication.findOne({
@@ -478,6 +484,7 @@ async function assignFabricatorByCustomerId({ customer_id, fabricator_id }) {
     }
 
     fabrication.fabricator_id = fabricator_id;
+    fabrication.date = date;
     await fabrication.save({ transaction: t });
 
     await t.commit();
@@ -982,6 +989,7 @@ async function getFabricationByCustomerId(customerId) {
         "customer_id",
         "fabricator_id",
         "status",
+        "date",
         "created_at",
         "updated_at",
       ],
@@ -1012,6 +1020,7 @@ async function getFabricationByCustomerId(customerId) {
       fabricator_name: fabrication.fabricator?.name || null,
 
       status: fabrication.status,
+      date: fabrication.date,
 
       // ✅ Added commission data
       fabricator_commission: commission?.commission || 0,
