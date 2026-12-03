@@ -34,6 +34,12 @@ const Wiring = sequelize.define(
       defaultValue: DataTypes.NOW,
     },
 
+    date: {
+      type: DataTypes.DATEONLY,
+      allowNull: false,
+      defaultValue: DataTypes.NOW,
+    },
+
     updated_at: {
       type: DataTypes.DATE,
       defaultValue: DataTypes.NOW,

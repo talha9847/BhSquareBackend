@@ -76,6 +76,7 @@ async function getWiringCustomerDetails() {
         "inventory_status",
         "created_at",
         "updated_at",
+        "date",
       ],
       include: [
         {
@@ -129,6 +130,7 @@ async function getWiringCustomerDetails() {
       contact_number: w.customerForWiring?.lead?.contact_number || null,
       address: w.customerForWiring?.lead?.address || null,
       technician_id: w.technician_id,
+      date: w.date,
       technician_name: w.technician?.name || null,
       created_at: w.created_at,
       updated_at: w.updated_at,
@@ -439,7 +441,7 @@ async function getIssuedWiresByWiringId(wiring_id) {
   }
 }
 
-async function updateWiringTechnician(wiringId, technicianId) {
+async function updateWiringTechnician(wiringId, technicianId, date) {
   const t = await sequelize.transaction();
   try {
     // 1️⃣ Fetch wiring record
@@ -448,7 +450,6 @@ async function updateWiringTechnician(wiringId, technicianId) {
       await t.rollback();
       return { success: false, message: "Wiring record not found" };
     }
-
     // 2️⃣ Optional: validate technician exists
     if (technicianId) {
       const tech = await Technician.findByPk(technicianId, { transaction: t });
@@ -459,6 +460,7 @@ async function updateWiringTechnician(wiringId, technicianId) {
     }
 
     wiring.technician_id = technicianId;
+    wiring.date = date;
     await wiring.save({ transaction: t });
     await updateWiringInventoryStatusWithTrans(wiringId, "done", t);
 
@@ -2319,6 +2321,7 @@ async function getWiringItemsByCustomerId(customerId) {
         "status",
         "technician_id",
         "created_at",
+        "date",
       ],
       include: [
         {
@@ -2357,7 +2360,7 @@ async function getWiringItemsByCustomerId(customerId) {
       wiring_id: wiring.id,
       customer_id: wiring.customer_id,
       status: wiring.status,
-
+      date: wiring.date,
       technician_id: wiring.technician_id,
       technician_name: wiring.technician?.name || null,
 

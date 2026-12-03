@@ -267,7 +267,7 @@ async function fetchIssuedWires(req, res) {
 async function updateTechni(req, res) {
   try {
     const { wiringId } = req.params;
-    const { technician_id } = req.body;
+    const { technician_id, technician_date } = req.body;
 
     if (!wiringId) {
       return res.status(400).json({
@@ -286,6 +286,7 @@ async function updateTechni(req, res) {
     const result = await wiringService.updateWiringTechnician(
       wiringId,
       technician_id,
+      technician_date,
     );
 
     if (!result.success) {
