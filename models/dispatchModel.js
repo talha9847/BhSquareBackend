@@ -28,6 +28,13 @@ const Dispatch = sequelize.define(
       type: DataTypes.STRING(20),
       defaultValue: "pending",
     },
+
+    date: {
+      type: DataTypes.DATEONLY,
+      allowNull: true,
+      defaultValue: DataTypes.NOW,
+    },
+
     created_at: {
       type: DataTypes.DATE,
       defaultValue: DataTypes.NOW,

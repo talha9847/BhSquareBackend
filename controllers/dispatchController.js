@@ -19,7 +19,7 @@ async function fetchDispatches(req, res) {
 
 async function updateDispatch(req, res) {
   try {
-    const { customer_id, driver_id, car_id, status } = req.body;
+    const { customer_id, driver_id, car_id, status, date } = req.body;
 
     // Validation
     if (!customer_id) {
@@ -34,6 +34,7 @@ async function updateDispatch(req, res) {
       driver_id,
       car_id,
       status,
+      date,
     });
 
     return res.status(200).json({

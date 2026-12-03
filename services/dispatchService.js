@@ -104,6 +104,7 @@ async function updateDispatchByCustomerId({
   driver_id,
   car_id,
   status,
+  date,
 }) {
   const t = await sequelize.transaction();
 
@@ -122,6 +123,7 @@ async function updateDispatchByCustomerId({
     dispatch.driver_id = driver_id ?? dispatch.driver_id;
     dispatch.car_id = car_id ?? dispatch.car_id;
     dispatch.status = status ?? dispatch.status;
+    dispatch.date = date ?? dispatch.date;
 
     await dispatch.save({ transaction: t });
 
@@ -924,7 +926,14 @@ async function getDispatchByCustomerId(customerId) {
 
     const dispatch = await Dispatch.findOne({
       where: { customer_id: customerId },
-      attributes: ["id", "customer_id", "driver_id", "car_id", "created_at"],
+      attributes: [
+        "id",
+        "customer_id",
+        "driver_id",
+        "car_id",
+        "date",
+        "created_at",
+      ],
       include: [
         {
           model: Driver,
@@ -950,7 +959,7 @@ async function getDispatchByCustomerId(customerId) {
 
       driver_id: dispatch.driver_id,
       driver_name: dispatch.driver?.name || null,
-
+      date: dispatch.date,
       car_id: dispatch.car_id,
       car_name: dispatch.car?.name || null,
 

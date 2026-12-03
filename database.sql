@@ -1037,3 +1037,9 @@ REFERENCES phase_type(id);
 ALTER TABLE estimation
 ADD CONSTRAINT unique_estimation_type_name_phase
 UNIQUE (type_id, name, phase_type_id);
+
+
+
+
+ALTER TABLE dispatch
+ADD COLUMN date DATE DEFAULT CURRENT_DATE;
