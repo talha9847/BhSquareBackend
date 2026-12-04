@@ -779,9 +779,17 @@ CREATE TABLE follow_up_templates (
   type        VARCHAR(20) NOT NULL DEFAULT 'simple'
               CHECK (type IN ('simple','good','warm','promo','visit','payment')),
   message     TEXT NOT NULL,
+  -- If set, scheduled follow-ups use this approved Pabbly/WhatsApp template
+  -- instead of free-form text (required outside the 24-hour window).
+  pabbly_template_name     VARCHAR(120) NULL,
+  pabbly_header_image_url  TEXT NULL,
   created_at  TIMESTAMP NOT NULL DEFAULT NOW(),
   updated_at  TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE follow_up_templates
+  ADD COLUMN IF NOT EXISTS pabbly_template_name    VARCHAR(120),
+  ADD COLUMN IF NOT EXISTS pabbly_header_image_url TEXT;
 
 CREATE INDEX idx_follow_up_templates_type ON follow_up_templates (type);
 

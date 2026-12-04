@@ -7,6 +7,22 @@ function errorStatus(error) {
   return 500;
 }
 
+function getPublicBaseUrl(req) {
+  const configured = (
+    process.env.PUBLIC_BASE_URL ||
+    process.env.BACKEND_PUBLIC_URL ||
+    ""
+  ).trim();
+
+  if (configured) return configured.replace(/\/+$/, "");
+
+  const forwardedProto = String(req.headers["x-forwarded-proto"] || "")
+    .split(",")[0]
+    .trim();
+  const protocol = forwardedProto || req.protocol || "http";
+  return `${protocol}://${req.get("host")}`;
+}
+
 function getWhatsAppQR(req, res) {
   return res.status(200).json({
     success: true,
@@ -29,20 +45,43 @@ async function logoutWhatsApp(req, res) {
 
 const sendMessage = async (req, res) => {
   try {
-    const { number, message } = req.body;
+    const {
+      number,
+      message,
+      templateName,
+      template_name,
+      bodyParams,
+      headerParams,
+      headerImageUrl,
+      header_image_url,
+      link,
+      filename,
+    } = req.body;
 
-    if (!number || !message) {
+    const template = templateName || template_name;
+
+    if (!number || (!message && !template)) {
       return res.status(400).json({
         success: false,
-        message: "Number and message are required",
+        message: "Number and message (or templateName) are required",
       });
     }
 
-    const result = await whatsappService.sendMessage(number, message);
+    const result = template
+      ? await whatsappService.sendTemplateMessage(number, {
+          templateName: template,
+          bodyParams,
+          headerParams,
+          headerImageUrl: headerImageUrl || header_image_url || link,
+          fileName: filename,
+        })
+      : await whatsappService.sendMessage(number, message);
 
     return res.status(200).json({
       success: true,
-      message: "WhatsApp message sent successfully",
+      message: template
+        ? "WhatsApp template sent successfully"
+        : "WhatsApp message sent successfully",
       data: result,
     });
   } catch (error) {
@@ -82,6 +121,7 @@ const sharePdfDirectly = async (req, res) => {
         mimetype: file?.mimetype || "application/pdf",
         caption: caption || "Here is your solar estimation.",
         url: pdf_url || undefined,
+        baseUrl: getPublicBaseUrl(req),
       },
     );
 
@@ -99,9 +139,64 @@ const sharePdfDirectly = async (req, res) => {
   }
 };
 
+// Public, token-protected proxy for PDFs stored in Google Drive.
+// Drive serves public downloads as application/octet-stream, which Pabbly
+// rejects; streaming through here keeps the real Content-Type.
+async function streamPabblyFile(req, res) {
+  try {
+    const { fileId } = req.params;
+    const file = await whatsappService.getPublicDriveFile(
+      fileId,
+      req.query.token,
+    );
+
+    const safeName = String(file.name || "document.pdf").replace(
+      /["\r\n]/g,
+      "_",
+    );
+
+    res.setHeader("Content-Type", file.mimeType || "application/pdf");
+    res.setHeader("Content-Disposition", `inline; filename="${safeName}"`);
+    res.setHeader("Cache-Control", "private, max-age=300");
+    if (file.size) res.setHeader("Content-Length", String(file.size));
+
+    if (req.method === "HEAD") {
+      file.stream.destroy();
+      return res.status(200).end();
+    }
+
+    file.stream.on("error", (error) => {
+      console.error("Drive file stream error:", error);
+      if (!res.headersSent) {
+        res.status(502).json({
+          success: false,
+          message: "Failed to download file from Google Drive",
+        });
+      } else {
+        res.destroy(error);
+      }
+    });
+
+    return file.stream.pipe(res);
+  } catch (error) {
+    console.error("Stream Pabbly file error:", error);
+    const status = error.statusCode || error.response?.status || 500;
+    return res.status(status).json({
+      success: false,
+      message: error.message || "Failed to stream file",
+    });
+  }
+}
+
 async function createFollowUpTemplate(req, res) {
   try {
-    const { name, type, message } = req.body;
+    const {
+      name,
+      type,
+      message,
+      pabbly_template_name,
+      pabbly_header_image_url,
+    } = req.body;
 
     if (!name?.trim() || !type || !message?.trim()) {
       return res.status(400).json({
@@ -114,6 +209,8 @@ async function createFollowUpTemplate(req, res) {
       name: name.trim(),
       type,
       message: message.trim(),
+      pabbly_template_name,
+      pabbly_header_image_url,
     });
 
     return res.status(201).json(result);
@@ -193,7 +290,13 @@ async function fetchFollowUpTemplateById(req, res) {
 async function updateFollowUpTemplate(req, res) {
   try {
     const { id } = req.params;
-    const { name, type, message } = req.body;
+    const {
+      name,
+      type,
+      message,
+      pabbly_template_name,
+      pabbly_header_image_url,
+    } = req.body;
 
     if (!id) {
       return res.status(400).json({
@@ -214,6 +317,8 @@ async function updateFollowUpTemplate(req, res) {
       name: name.trim(),
       type,
       message: message.trim(),
+      pabbly_template_name,
+      pabbly_header_image_url,
     });
 
     return res.status(200).json(result);
@@ -353,6 +458,7 @@ module.exports = {
   logoutWhatsApp,
   sendMessage,
   sharePdfDirectly,
+  streamPabblyFile,
   pabblyCallback,
 
   createFollowUpTemplate,

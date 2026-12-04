@@ -90,6 +90,84 @@ async function processOne(followup) {
   try {
     const referenceId = `followup-${followup.id}-attempt-${followup.attempts}`;
 
+    // If the selected app template is mapped to an approved Pabbly template,
+    // send that template. Free text is only deliverable inside WhatsApp's
+    // 24-hour customer-service window.
+    let templateConfig = null;
+    let leadName = "";
+
+    if (followup.template_id) {
+      templateConfig = await whatsappService.getFollowUpTemplateConfig(
+        followup.template_id,
+      );
+    }
+
+    if (templateConfig?.pabbly_template_name) {
+      if (followup.lead_id) {
+        const [lead] = await sequelize.query(
+          `SELECT customer_name FROM leads WHERE id = :id LIMIT 1`,
+          { type: QueryTypes.SELECT, replacements: { id: followup.lead_id } },
+        );
+        leadName = lead?.customer_name || "";
+      }
+
+      const usesName = /\{\{?\s*name\s*\}?\}/i.test(
+        templateConfig.message || "",
+      );
+
+      const result = await whatsappService.sendTemplateMessage(
+        followup.whatsapp_number,
+        {
+          referenceId,
+          templateName: templateConfig.pabbly_template_name,
+          headerImageUrl:
+            templateConfig.pabbly_header_image_url || undefined,
+          bodyParams: usesName ? [leadName || "Customer"] : [],
+        },
+      );
+
+      await whatsappFollowupService.markFollowupSent({
+        id: followup.id,
+        provider_message_id: result?.messageId ?? null,
+        provider_payload: {
+          provider: result?.provider ?? "pabbly",
+          mode: result?.mode ?? null,
+          success: result?.success ?? true,
+          template: true,
+          templateName: result?.templateName ?? templateConfig.pabbly_template_name,
+          number: result?.number ?? followup.whatsapp_number,
+          messageId: result?.messageId ?? null,
+          referenceId: result?.referenceId ?? referenceId,
+          providerStatus: result?.providerStatus ?? null,
+          httpStatus: result?.httpStatus ?? null,
+          response: result?.response ?? null,
+        },
+      });
+
+      await whatsappFollowupService.logFollowupSuccess({
+        followup_id: followup.id,
+        attempt_no: followup.attempts,
+        http_status: result?.httpStatus ?? 200,
+        response_body: {
+          provider: result?.provider ?? "pabbly",
+          template: true,
+          templateName:
+            result?.templateName ?? templateConfig.pabbly_template_name,
+          messageId: result?.messageId ?? null,
+          referenceId: result?.referenceId ?? referenceId,
+          providerStatus: result?.providerStatus ?? null,
+          response: result?.response ?? null,
+        },
+        duration_ms: Date.now() - started,
+      });
+
+      console.log(
+        `[worker:${WORKER_ID}] sent template followup=${followup.id} template=${templateConfig.pabbly_template_name} attempt=${followup.attempts} messageId=${result?.messageId || "n/a"} ref=${result?.referenceId || referenceId} (${Date.now() - started}ms)`,
+      );
+
+      return { id: followup.id, status: "sent" };
+    }
+
     const result = await whatsappService.sendMessage(
       followup.whatsapp_number,
       followup.message,
@@ -103,6 +181,7 @@ async function processOne(followup) {
         provider: result?.provider ?? "pabbly",
         mode: result?.mode ?? null,
         success: result?.success ?? true,
+        template: false,
         number: result?.number ?? followup.whatsapp_number,
         messageId: result?.messageId ?? null,
         referenceId: result?.referenceId ?? referenceId,
@@ -118,6 +197,7 @@ async function processOne(followup) {
       http_status: result?.httpStatus ?? 200,
       response_body: {
         provider: result?.provider ?? "pabbly",
+        template: false,
         messageId: result?.messageId ?? null,
         referenceId: result?.referenceId ?? referenceId,
         providerStatus: result?.providerStatus ?? null,

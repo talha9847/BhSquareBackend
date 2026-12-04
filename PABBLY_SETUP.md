@@ -26,6 +26,8 @@ PABBLY_DOCUMENT_MODE=document
 PABBLY_DRIVE_FOLDER_ID=
 PABBLY_DRIVE_FOLDER_NAME=WhatsApp Shares
 PABBLY_CALLBACK_SECRET=
+PABBLY_FILE_SECRET=
+PUBLIC_BASE_URL=
 WA_DEFAULT_COUNTRY_CODE=91
 ```
 
@@ -39,6 +41,13 @@ WA_DEFAULT_COUNTRY_CODE=91
 - `PABBLY_DRIVE_FOLDER_ID`: optional. If empty, the backend creates/reuses a
   `WhatsApp Shares` folder under `GOOGLE_DRIVE_ROOT_FOLDER_ID`.
 - `PABBLY_CALLBACK_SECRET`: optional shared secret for the delivery callback.
+- `PABBLY_FILE_SECRET`: optional HMAC secret used to protect public PDF links.
+  If empty, `JWT_SECRET` is used.
+- `PUBLIC_BASE_URL`: public URL of this backend, with no trailing slash. Required
+  when Pabbly must download an uploaded PDF. If empty, the backend uses the
+  request's `Host` header. For local PDF tests, run a tunnel (for example
+  `cloudflared tunnel --url http://localhost:3000`) and set this to the tunnel
+  URL.
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` must be
   valid because PDFs are uploaded to Google Drive before sending.
 
@@ -68,13 +77,21 @@ Document payload sent by the backend:
 {
   "to": 919876543210,
   "type": "document",
-  "link": "https://drive.google.com/uc?export=download&id=FILE_ID",
+  "link": "https://your-backend.example.com/api/whatsapp/files/FILE_ID?token=...",
   "caption": "Here is your solar estimation.",
   "filename": "Estimation.pdf"
 }
 ```
 
-The PDF is uploaded to Google Drive and made public before the Pabbly call.
+The PDF is uploaded to Google Drive, made public, and then served through
+`GET /api/whatsapp/files/:fileId`. This proxy is required because Google Drive's
+public download links return `Content-Type: application/octet-stream`, which
+Pabbly rejects. The proxy streams the file with `Content-Type: application/pdf`
+and checks an HMAC token.
+
+The route is public (Pabbly cannot send your auth cookie), but the token makes
+the link unguessable. Set `PUBLIC_BASE_URL` if the backend is behind a proxy or
+if you are testing from localhost.
 
 ## 3. Option B - Pabbly Connect workflow
 
@@ -171,8 +188,9 @@ If `PABBLY_CALLBACK_SECRET` is set, send it in the `x-pabbly-secret` header
 |---|---|---|
 | GET | `/api/whatsapp/status` | Pabbly configuration status |
 | POST | `/api/whatsapp/logout` | No-op (Pabbly has no session) |
-| POST | `/api/whatsapp/send` | Send text `{ number, message }` |
+| POST | `/api/whatsapp/send` | Send text `{ number, message }` or an approved template |
 | POST | `/api/whatsapp/share-pdf` | Send PDF (`pdf` file or `pdf_url`) |
+| GET | `/api/whatsapp/files/:fileId` | Token-protected PDF proxy for Pabbly |
 | POST | `/api/whatsapp/pabbly/callback` | Delivery status callback |
 
 `POST /api/whatsapp/share-pdf` accepts multipart form data:
@@ -188,6 +206,19 @@ Or JSON/body with an already-public URL:
 ```
 number=919876543210
 pdf_url=https://example.com/estimation.pdf
+```
+
+Send an approved template through the same endpoint:
+
+```bash
+curl -X POST http://localhost:3000/api/whatsapp/send \
+  -H "Content-Type: application/json" \
+  -d '{
+    "number": "919876543210",
+    "templateName": "followup",
+    "headerImageUrl": "https://www.bhsquare.in/assets/bhsquare-logo-BlKM2gDN.png",
+    "bodyParams": ["Customer Name"]
+  }'
 ```
 
 ## 6. Test
@@ -208,8 +239,53 @@ curl http://localhost:3000/api/whatsapp/status
 
 ## 7. Important WhatsApp rule
 
-Business-initiated messages (including scheduled follow-ups) may require an
-**approved WhatsApp template** on WhatsApp Cloud API. Free-form text usually
-only works inside a 24-hour customer-initiated conversation. If Pabbly returns
-a template/policy error, use an approved template in the Pabbly action or
-Chatflow template API.
+Business-initiated messages (including scheduled follow-ups) require an
+**approved WhatsApp template** when the customer has not messaged the business
+in the last 24 hours. Free-form text only works inside that 24-hour window.
+
+Pabbly may return `200` and a `wamid` even when Meta later drops a free-form
+message. The message will not arrive. Use an approved template for anything
+that must reach a customer outside the window.
+
+The `followup` template in this Pabbly account is approved and can be sent
+through Chatflow as:
+
+```json
+{
+  "to": 919876543210,
+  "type": "template",
+  "templateName": "followup",
+  "link": "https://www.bhsquare.in/assets/bhsquare-logo-BlKM2gDN.png",
+  "bodyParams": ["Customer Name"]
+}
+```
+
+The `link` is required because that template has an image header. To send a
+different message, create and get approval for a matching template in Pabbly
+Chatflow / WhatsApp Manager first.
+
+## 8. Scheduled follow-ups with templates
+
+Each row in `follow_up_templates` can map to an approved Pabbly template:
+
+- `pabbly_template_name`: for example `followup`.
+- `pabbly_header_image_url`: required for templates with an image header.
+
+When a follow-up is scheduled with that `template_id`, the worker calls
+`sendTemplateMessage` instead of `sendMessage`. The first `{name}` placeholder
+is filled from the lead's `customer_name`.
+
+The approved `followup` template is already available in the app as
+**Gujarati Referral (approved)**. Select it when scheduling a follow-up and it
+will be delivered outside the 24-hour window.
+
+The **Simple** template has no Pabbly mapping, so it still sends free text. To
+make it deliverable, create an approved template with the same body in Pabbly
+Chatflow / WhatsApp Manager, then set its mapping:
+
+```sql
+UPDATE follow_up_templates
+   SET pabbly_template_name = 'your_approved_template_name',
+       pabbly_header_image_url = 'https://...'
+ WHERE id = 1;
+```

@@ -1,7 +1,7 @@
 const axios = require("axios");
 const sequelize = require("../config/db");
 const { QueryTypes } = require("sequelize");
-const { randomUUID } = require("crypto");
+const { randomUUID, createHmac, timingSafeEqual } = require("crypto");
 const { Readable } = require("stream");
 const fs = require("fs");
 
@@ -325,13 +325,83 @@ async function getUploadFolderId() {
   return driveFolderId;
 }
 
-async function uploadBufferToDrive(buffer, fileName, mimetype) {
+// Google Drive's public download links (uc?export=download) are served as
+// application/octet-stream. Pabbly rejects those ("Invalid file type"), so we
+// expose the file through this backend with the real MIME type instead.
+function getFileToken(fileId) {
+  const secret =
+    process.env.PABBLY_FILE_SECRET || process.env.JWT_SECRET || "";
+  if (!secret) return "";
+  return createHmac("sha256", secret).update(String(fileId)).digest("hex");
+}
+
+function isValidFileToken(fileId, token) {
+  const expected = getFileToken(fileId);
+  if (!expected) return true; // no secret configured — keep old behaviour
+  const provided = String(token || "");
+  if (provided.length !== expected.length) return false;
+  return timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
+}
+
+function normalizeBaseUrl(value) {
+  return String(value || "")
+    .trim()
+    .replace(/\/+$/, "");
+}
+
+function buildPublicFileUrl(fileId, baseUrl) {
+  const base =
+    normalizeBaseUrl(baseUrl) ||
+    normalizeBaseUrl(process.env.PUBLIC_BASE_URL) ||
+    normalizeBaseUrl(process.env.BACKEND_PUBLIC_URL);
+
+  if (!base) {
+    throw new Error(
+      "PUBLIC_BASE_URL is required to send PDFs through Pabbly. Set it to the public URL of this backend.",
+    );
+  }
+
+  const token = getFileToken(fileId);
+  const query = token ? `?token=${encodeURIComponent(token)}` : "";
+  return `${base}/api/whatsapp/files/${encodeURIComponent(fileId)}${query}`;
+}
+
+async function getPublicDriveFile(fileId, token) {
+  if (!isValidFileToken(fileId, token)) {
+    const error = new Error("Invalid or missing file token");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  const drive = getDriveClient();
+
+  const meta = await drive.files.get({
+    fileId,
+    fields: "id, name, mimeType, size",
+    supportsAllDrives: true,
+  });
+
+  const media = await drive.files.get(
+    { fileId, alt: "media", supportsAllDrives: true },
+    { responseType: "stream" },
+  );
+
+  return {
+    stream: media.data,
+    name: meta.data.name || "document.pdf",
+    mimeType: meta.data.mimeType || "application/pdf",
+    size: meta.data.size ? Number(meta.data.size) : null,
+  };
+}
+
+async function uploadBufferToDrive(buffer, fileName, mimetype, options = {}) {
   const drive = getDriveClient();
   const folderId = await getUploadFolderId();
 
   const created = await drive.files.create({
     requestBody: {
       name: fileName,
+      mimeType: mimetype,
       parents: [folderId],
     },
     media: {
@@ -354,7 +424,11 @@ async function uploadBufferToDrive(buffer, fileName, mimetype) {
     supportsAllDrives: true,
   });
 
-  return `https://drive.google.com/uc?export=download&id=${fileId}`;
+  return {
+    fileId,
+    url: buildPublicFileUrl(fileId, options.baseUrl),
+    webViewLink: created.data.webViewLink || null,
+  };
 }
 
 // =====================================================
@@ -447,6 +521,83 @@ async function sendMessage(number, message, options = {}) {
 }
 
 // =====================================================
+// SEND APPROVED TEMPLATE
+// =====================================================
+
+async function sendTemplateMessage(number, options = {}) {
+  const templateName = String(
+    options.templateName || options.template_name || "",
+  ).trim();
+  if (!templateName) throw new Error("Template name is required");
+
+  const formattedNumber = validateNumber(number);
+  const referenceId = options.referenceId || randomUUID();
+  const chatflow = isChatflowMode();
+
+  const bodyParams = Array.isArray(options.bodyParams)
+    ? options.bodyParams.map((v) => String(v))
+    : [];
+  const headerParams = Array.isArray(options.headerParams)
+    ? options.headerParams.map((v) => String(v))
+    : [];
+  const headerImageUrl = String(
+    options.headerImageUrl || options.header_image_url || options.link || "",
+  ).trim();
+  const fileName = String(options.fileName || options.filename || "").trim();
+
+  const payload = chatflow
+    ? {
+        to: Number(formattedNumber),
+        type: "template",
+        templateName,
+      }
+    : {
+        event: "whatsapp.send",
+        type: "template",
+        number: formattedNumber,
+        to: formattedNumber,
+        template_name: templateName,
+        templateName,
+        body_params: bodyParams,
+        header_params: headerParams,
+        media_url: headerImageUrl || null,
+        link: headerImageUrl || null,
+        filename: fileName || null,
+        reference_id: referenceId,
+        source: SOURCE,
+        timestamp: new Date().toISOString(),
+      };
+
+  if (chatflow) {
+    if (bodyParams.length) payload.bodyParams = bodyParams;
+    if (headerParams.length) payload.headerParams = headerParams;
+    if (headerImageUrl) payload.link = headerImageUrl;
+    if (fileName) payload.filename = fileName;
+  }
+
+  const result = await postToPabbly(payload);
+  const providerMessageId = extractMessageId(result.data);
+  const providerStatus = extractProviderStatus(result.data);
+
+  console.log(
+    `Pabbly template sent: ${formattedNumber} | template=${templateName} | ref=${referenceId} | messageId=${providerMessageId || "n/a"} | HTTP ${result.httpStatus}`,
+  );
+
+  return {
+    success: true,
+    provider: "pabbly",
+    mode: chatflow ? "chatflow" : "webhook",
+    number: formattedNumber,
+    referenceId,
+    templateName,
+    messageId: providerMessageId,
+    providerStatus,
+    httpStatus: result.httpStatus,
+    response: result.data,
+  };
+}
+
+// =====================================================
 // SEND DOCUMENT / PDF
 // =====================================================
 
@@ -468,6 +619,7 @@ async function sendDocument(number, file, options = {}) {
   const referenceId = options.referenceId || randomUUID();
 
   let fileUrl = options.url || options.fileUrl || null;
+  let driveFileId = null;
 
   if (!fileUrl) {
     if (!file) throw new Error("Document file is required");
@@ -475,7 +627,11 @@ async function sendDocument(number, file, options = {}) {
     const buffer = Buffer.isBuffer(file) ? file : fs.readFileSync(file);
     if (!buffer.length) throw new Error("Document file is empty");
 
-    fileUrl = await uploadBufferToDrive(buffer, fileName, mimetype);
+    const uploaded = await uploadBufferToDrive(buffer, fileName, mimetype, {
+      baseUrl: options.baseUrl,
+    });
+    fileUrl = uploaded.url;
+    driveFileId = uploaded.fileId;
   }
 
   const sendAsLink = DOCUMENT_MODE === "link";
@@ -541,6 +697,7 @@ async function sendDocument(number, file, options = {}) {
     providerStatus,
     fileUrl,
     fileName,
+    driveFileId,
     httpStatus: result.httpStatus,
     response: result.data,
   };
@@ -621,7 +778,9 @@ const VALID_TEMPLATE_TYPES = [
 async function fetchFollowUpTemplates() {
   try {
     const data = await sequelize.query(
-      `SELECT id, name, type, message, created_at, updated_at
+      `SELECT id, name, type, message,
+              pabbly_template_name, pabbly_header_image_url,
+              created_at, updated_at
        FROM follow_up_templates
        ORDER BY created_at DESC`,
       { type: sequelize.QueryTypes.SELECT },
@@ -642,7 +801,9 @@ async function fetchFollowUpTemplateById(id) {
     if (!id) throw new Error("Template id is required");
 
     const rows = await sequelize.query(
-      `SELECT id, name, type, message, created_at, updated_at
+      `SELECT id, name, type, message,
+              pabbly_template_name, pabbly_header_image_url,
+              created_at, updated_at
        FROM follow_up_templates
        WHERE id = :id
        LIMIT 1`,
@@ -662,10 +823,20 @@ async function fetchFollowUpTemplateById(id) {
   }
 }
 
-async function createFollowUpTemplate({ name, type, message }) {
+async function createFollowUpTemplate({
+  name,
+  type,
+  message,
+  pabbly_template_name = null,
+  pabbly_header_image_url = null,
+}) {
   try {
     const cleanName = String(name || "").trim();
     const cleanMessage = String(message || "").trim();
+    const cleanPabblyName =
+      String(pabbly_template_name || "").trim() || null;
+    const cleanHeaderUrl =
+      String(pabbly_header_image_url || "").trim() || null;
 
     if (!cleanName) throw new Error("Template name is required");
     if (!cleanMessage) throw new Error("Template message is required");
@@ -674,14 +845,20 @@ async function createFollowUpTemplate({ name, type, message }) {
     }
 
     const [data] = await sequelize.query(
-      `INSERT INTO follow_up_templates (name, type, message)
-       VALUES (:name, :type, :message)
-       RETURNING id, name, type, message, created_at, updated_at`,
+      `INSERT INTO follow_up_templates
+         (name, type, message, pabbly_template_name, pabbly_header_image_url)
+       VALUES
+         (:name, :type, :message, :pabbly_template_name, :pabbly_header_image_url)
+       RETURNING id, name, type, message,
+                 pabbly_template_name, pabbly_header_image_url,
+                 created_at, updated_at`,
       {
         replacements: {
           name: cleanName,
           type,
           message: cleanMessage,
+          pabbly_template_name: cleanPabblyName,
+          pabbly_header_image_url: cleanHeaderUrl,
         },
       },
     );
@@ -697,12 +874,23 @@ async function createFollowUpTemplate({ name, type, message }) {
   }
 }
 
-async function updateFollowUpTemplate({ id, name, type, message }) {
+async function updateFollowUpTemplate({
+  id,
+  name,
+  type,
+  message,
+  pabbly_template_name = null,
+  pabbly_header_image_url = null,
+}) {
   try {
     if (!id) throw new Error("Template id is required");
 
     const cleanName = String(name || "").trim();
     const cleanMessage = String(message || "").trim();
+    const cleanPabblyName =
+      String(pabbly_template_name || "").trim() || null;
+    const cleanHeaderUrl =
+      String(pabbly_header_image_url || "").trim() || null;
 
     if (!cleanName) throw new Error("Template name is required");
     if (!cleanMessage) throw new Error("Template message is required");
@@ -715,15 +903,23 @@ async function updateFollowUpTemplate({ id, name, type, message }) {
        SET name = :name,
            type = :type,
            message = :message,
+           pabbly_template_name =
+             COALESCE(:pabbly_template_name, pabbly_template_name),
+           pabbly_header_image_url =
+             COALESCE(:pabbly_header_image_url, pabbly_header_image_url),
            updated_at = NOW()
        WHERE id = :id
-       RETURNING id, name, type, message, created_at, updated_at`,
+       RETURNING id, name, type, message,
+                 pabbly_template_name, pabbly_header_image_url,
+                 created_at, updated_at`,
       {
         replacements: {
           id,
           name: cleanName,
           type,
           message: cleanMessage,
+          pabbly_template_name: cleanPabblyName,
+          pabbly_header_image_url: cleanHeaderUrl,
         },
       },
     );
@@ -739,6 +935,21 @@ async function updateFollowUpTemplate({ id, name, type, message }) {
     console.error("Error updating template:", error);
     throw error;
   }
+}
+
+// Used by the follow-up worker to decide between a template and free text.
+async function getFollowUpTemplateConfig(id) {
+  if (!id) return null;
+
+  const [row] = await sequelize.query(
+    `SELECT id, name, message, pabbly_template_name, pabbly_header_image_url
+     FROM follow_up_templates
+     WHERE id = :id
+     LIMIT 1`,
+    { type: QueryTypes.SELECT, replacements: { id } },
+  );
+
+  return row || null;
 }
 
 async function deleteFollowUpTemplate(id) {
@@ -771,7 +982,9 @@ module.exports = {
   startWhatsAppSession,
   getWhatsAppStatus,
   sendMessage,
+  sendTemplateMessage,
   sendDocument,
+  getPublicDriveFile,
   disconnectWhatsApp,
   isConfigured,
   recordPabblyCallback,
@@ -780,5 +993,6 @@ module.exports = {
   fetchFollowUpTemplateById,
   createFollowUpTemplate,
   updateFollowUpTemplate,
+  getFollowUpTemplateConfig,
   deleteFollowUpTemplate,
 };

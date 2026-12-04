@@ -5,6 +5,7 @@ const {
   logoutWhatsApp,
   sendMessage,
   sharePdfDirectly,
+  streamPabblyFile,
   pabblyCallback,
 
   // follow-up templates
@@ -25,6 +26,10 @@ router.get("/status", getWhatsAppQR);
 router.post("/logout", logoutWhatsApp);
 router.post("/send", sendMessage);
 router.post("/share-pdf", upload.single("pdf"), sharePdfDirectly);
+
+// Public download proxy for PDFs sent to Pabbly (token-protected)
+router.get("/files/:fileId", streamPabblyFile);
+router.head("/files/:fileId", streamPabblyFile);
 
 // Pabbly/Chatflow delivery status callbacks
 router.post("/pabbly/callback", pabblyCallback);
