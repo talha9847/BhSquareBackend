@@ -23,6 +23,9 @@ PABBLY_API_KEY=your_chatflow_api_token
 PABBLY_MODE=
 PABBLY_TIMEOUT_MS=30000
 PABBLY_DOCUMENT_MODE=document
+# For estimates sent outside the 24-hour WhatsApp window:
+PABBLY_PDF_TEMPLATE_NAME=
+PABBLY_PDF_TEMPLATE_LANGUAGE=
 PABBLY_DRIVE_FOLDER_ID=
 PABBLY_DRIVE_FOLDER_NAME=WhatsApp Shares
 PABBLY_CALLBACK_SECRET=
@@ -42,6 +45,12 @@ WHATSAPP_FOLLOWUP_TEMPLATE_FALLBACK=true
     or sends `type: "document"` + `media_url` to a Connect workflow.
   - `link`: sends the PDF link as a normal text message. Use this if your
     Connect workflow/provider cannot send documents.
+- `PABBLY_PDF_TEMPLATE_NAME` / `PABBLY_PDF_TEMPLATE_LANGUAGE`: optional Chatflow
+  defaults for `/share-pdf`. Use an approved **document-header** template whose
+  wording is appropriate for solar estimates. The estimate screen does not send
+  body variables, so use a template with none for that screen. When configured,
+  the template takes precedence over `PABBLY_DOCUMENT_MODE` unless the request
+  explicitly selects `document` or `link`.
 - `PABBLY_DRIVE_FOLDER_ID`: optional. If empty, the backend creates/reuses a
   `WhatsApp Shares` folder under `GOOGLE_DRIVE_ROOT_FOLDER_ID`.
 - `PABBLY_CALLBACK_SECRET`: optional shared secret for the delivery callback.
@@ -255,6 +264,20 @@ number=919876543210
 pdf_url=https://example.com/estimation.pdf
 ```
 
+For delivery outside the 24-hour window, configure the default PDF template
+above or send `mode: "template"`, `templateName`, and `languageCode` to
+`/share-pdf`. Supply `bodyParams` as an array (a JSON-encoded array in multipart)
+if the approved template requires them. The PDF becomes the document header; the
+template's approved body replaces the free-form caption. A rejected PDF template
+does not fall back to free-form text.
+
+A `202 Accepted` response means submission only. Check `data.sentAs` (`document`,
+`link`, or `template`) and look up `data.messageId` in Chatflow to verify delivery
+or inspect the failure reason. A Chatflow response without a message ID is
+reported as unconfirmed, not retried. For Connect, check the workflow's WhatsApp
+action in Task History. In the Leads screen, mark the estimation as sent only
+after confirming it reached the recipient.
+
 Send an approved template through the same endpoint:
 
 ```bash
@@ -269,6 +292,20 @@ curl -X POST http://localhost:3000/api/whatsapp/send \
 ```
 
 ## 6. Test
+
+Run `node --test test/whatsapp.test.js` for mocked sends (no messages are sent).
+
+For a live PDF smoke test, first send a WhatsApp reply to the connected business
+number from the test phone, then run the command below with a non-sensitive
+sample PDF and confirm receipt on the phone. For an out-of-window test, configure
+an approved document-header template instead.
+
+```bash
+curl -X POST "$BACKEND_URL/api/whatsapp/share-pdf" \
+  -F "number=$WHATSAPP_TEST_NUMBER" \
+  -F "pdf=@sample.pdf;type=application/pdf" \
+  -F "caption=PDF delivery test"
+```
 
 Text:
 

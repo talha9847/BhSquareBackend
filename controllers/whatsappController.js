@@ -132,6 +132,9 @@ const sharePdfDirectly = async (req, res) => {
       file_name,
       mode,
       fallbackToText,
+      templateName,
+      languageCode,
+      bodyParams,
     } = req.body || {};
     const file = req.file; // Optional PDF buffer from the frontend
 
@@ -147,6 +150,21 @@ const sharePdfDirectly = async (req, res) => {
       });
     }
 
+    let templateBodyParams = bodyParams;
+    if (typeof bodyParams === "string") {
+      try {
+        templateBodyParams = JSON.parse(bodyParams);
+      } catch {
+        templateBodyParams = null;
+      }
+    }
+    if (bodyParams !== undefined && !Array.isArray(templateBodyParams)) {
+      return res.status(400).json({
+        success: false,
+        message: "bodyParams must be an array (JSON-encoded in multipart requests)",
+      });
+    }
+
     // If a public URL is already available, use it directly.
     // Otherwise upload the PDF to Google Drive and send that link to Pabbly.
     const result = await whatsappService.sendDocument(
@@ -157,18 +175,21 @@ const sharePdfDirectly = async (req, res) => {
         mimetype: file?.mimetype || "application/pdf",
         caption: caption || "Here is your solar estimation.",
         url: file ? undefined : pdf_url,
-        baseUrl: getPublicBaseUrl(req),
-        sendAsLink: String(mode || "").trim().toLowerCase() === "link",
+        baseUrl: file ? getPublicBaseUrl(req) : undefined,
+        mode,
+        templateName,
+        languageCode,
+        bodyParams: templateBodyParams,
         fallbackToText: ![false, "false"].includes(fallbackToText),
       },
     );
 
-    return res.status(200).json({
+    return res.status(202).json({
       success: true,
       message:
         result.sentAs === "link"
-          ? "PDF link submitted to WhatsApp"
-          : "PDF submitted to WhatsApp as an attachment",
+          ? "PDF link submitted. WhatsApp delivery is not confirmed."
+          : "PDF attachment submitted. WhatsApp delivery is not confirmed.",
       data: result,
     });
   } catch (error) {

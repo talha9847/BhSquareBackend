@@ -6,7 +6,10 @@ process.env.PABBLY_MODE = "chatflow";
 process.env.PABBLY_API_URL = "https://chatflow.example.test/api/v1/messages";
 process.env.PABBLY_API_KEY = "test-key";
 process.env.PABBLY_DOCUMENT_MODE = "document";
+process.env.WA_DEFAULT_COUNTRY_CODE = "91";
 process.env.WHATSAPP_FOLLOWUP_SEND_MODE = "text";
+delete process.env.PABBLY_PDF_TEMPLATE_NAME;
+delete process.env.PABBLY_PDF_TEMPLATE_LANGUAGE;
 require.cache[require.resolve("../config/db")] = {
   exports: { query: () => assert.fail("Unexpected database query") },
 };
@@ -16,6 +19,23 @@ const followups = require("../services/whatsappFollowupService");
 const worker = require("../workers/whatsappFollowupWorker");
 const controller = require("../controllers/whatsappController");
 const followupController = require("../controllers/whatsappFollowupController");
+const PDF_TEST_NUMBER = "9106704675";
+const PDF_TEST_URL = "https://example.test/estimate.pdf";
+
+async function submitPdf(overrides = {}) {
+  const res = {
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body) {
+      return { status: this.statusCode, body };
+    },
+  };
+  return controller.sharePdfDirectly({
+    body: { number: PDF_TEST_NUMBER, pdf_url: PDF_TEST_URL, ...overrides },
+  }, res);
+}
 
 function rejection(status, message) {
   return Object.assign(new Error(message), {
@@ -84,6 +104,82 @@ test("PDF MIME rejection falls back to a link; gateway failure does not retry", 
   post.mock.mockImplementation(async () => { throw rejection(502, "Bad gateway"); });
   await assert.rejects(service.sendDocument("919876543210", null, { url }), { httpStatus: 502 });
   assert.equal(post.mock.calls.length, 3);
+});
+
+test("PDF submission normalizes the local test number and does not claim delivery", async (t) => {
+  const post = t.mock.method(axios, "post", async () => ({
+    status: 200,
+    data: { status: "success", data: { metaResponse: { messages: [{ id: "wamid.pdf" }] } } },
+  }));
+  const { status, body } = await submitPdf({ caption: "Estimate" });
+  assert.equal(status, 202);
+  assert.equal(body.success, true);
+  assert.match(body.message, /delivery is not confirmed/i);
+  assert.equal(body.data.number, "919106704675");
+  assert.equal(body.data.messageId, "wamid.pdf");
+  assert.equal(body.data.deliveryStatus, "unconfirmed");
+  assert.deepEqual(post.mock.calls[0].arguments[1], {
+    to: 919106704675,
+    type: "document",
+    link: PDF_TEST_URL,
+    filename: "Estimation.pdf",
+    caption: "Estimate",
+  });
+});
+
+test("PDF submission surfaces nested Meta rejection and does not retry when the ID is missing", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const post = t.mock.method(axios, "post", async () => ({
+    status: 200,
+    data: { success: true, data: { metaResponse: { error: { code: 131047, message: "Re-engagement message" } } } },
+  }));
+  const rejected = await submitPdf();
+  assert.equal(rejected.status, 502);
+  assert.equal(rejected.body.success, false);
+  assert.match(rejected.body.message, /Re-engagement message/);
+  assert.match(rejected.body.message, /ask the recipient to reply/i);
+  assert.equal(post.mock.calls.length, 1);
+
+  post.mock.mockImplementation(async () => ({
+    status: 200,
+    data: { success: true, id: "pabbly-request-id" },
+  }));
+  const unconfirmed = await submitPdf();
+  assert.equal(unconfirmed.status, 502);
+  assert.equal(unconfirmed.body.success, false);
+  assert.match(unconfirmed.body.message, /did not return a WhatsApp message ID/);
+  assert.equal(post.mock.calls.length, 2);
+});
+
+test("configured PDF template uses the document link without a free-form fallback", async (t) => {
+  process.env.PABBLY_PDF_TEMPLATE_NAME = "solar_estimate";
+  process.env.PABBLY_PDF_TEMPLATE_LANGUAGE = "en";
+  t.after(() => {
+    delete process.env.PABBLY_PDF_TEMPLATE_NAME;
+    delete process.env.PABBLY_PDF_TEMPLATE_LANGUAGE;
+  });
+  const post = t.mock.method(axios, "post", async () => ({
+    status: 200,
+    data: { message_id: "wamid.estimate-template" },
+  }));
+  const { status, body } = await submitPdf({ bodyParams: '["Asha"]' });
+  assert.equal(status, 202);
+  assert.equal(body.data.sentAs, "template");
+  assert.deepEqual(post.mock.calls[0].arguments[1], {
+    to: 919106704675,
+    type: "template",
+    templateName: "solar_estimate",
+    languageCode: "en",
+    bodyParams: ["Asha"],
+    link: PDF_TEST_URL,
+    filename: "Estimation.pdf",
+  });
+
+  post.mock.mockImplementation(async () => { throw rejection(400, "Invalid media link"); });
+  await assert.rejects(service.sendDocument(PDF_TEST_NUMBER, null, { url: PDF_TEST_URL }), {
+    httpStatus: 400,
+  });
+  assert.equal(post.mock.calls.length, 2);
 });
 
 test("loads approved Chatflow templates and prepares their exact send options", async (t) => {

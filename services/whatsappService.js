@@ -144,11 +144,12 @@ function extractMessageId(data) {
   if (!data || typeof data !== "object") return null;
 
   const paths = [
-    ["message_id"],
-    ["messageId"],
-    ["wamid"],
     ["data", "metaResponse", "messages", 0, "id"],
     ["metaResponse", "messages", 0, "id"],
+    ["messages", 0, "id"],
+    ["wamid"],
+    ["message_id"],
+    ["messageId"],
     ["data", "message_id"],
     ["data", "messageId"],
     ["response", "message_id"],
@@ -223,16 +224,28 @@ async function postToPabbly(payload) {
       maxContentLength: Infinity,
     });
 
-    const responseData = safeResponseBody(response.data);
-
-    // Chatflow returns { success: false, error: "..." } for some failures.
-    if (
-      responseData &&
-      typeof responseData === "object" &&
-      (responseData.success === false || responseData.status === "error")
-    ) {
+    const data = response.data;
+    const responseData = safeResponseBody(data);
+    // HTTP 200 can carry a rejection from Chatflow or from Meta inside it.
+    const failure = [
+      data?.data?.metaResponse?.messages?.[0],
+      data?.metaResponse?.messages?.[0],
+      data?.data?.metaResponse,
+      data?.metaResponse,
+      data?.data,
+      data,
+    ].find((body) => body && (
+      body.success === false || body.error ||
+      /^(error|failed|rejected)$/i.test(body.message_status || body.status)
+    ));
+    if (failure) {
+      const reason = failure.error?.error_data?.details || failure.error?.message ||
+        failure.error || failure.message || failure.message_status || failure.status || "unknown error";
+      const advice = String(failure.error?.code) === "131047"
+        ? " Ask the recipient to reply on WhatsApp, or use an approved template."
+        : "";
       const error = new Error(
-        `Pabbly rejected the message: ${responseData.error || responseData.message || "unknown error"}`,
+        `Pabbly rejected the message: ${String(reason).slice(0, 500)}${advice}`,
       );
       error.code = "PABBLY_REQUEST_FAILED";
       error.httpStatus = response.status >= 400 ? response.status : 502;
@@ -244,6 +257,8 @@ async function postToPabbly(payload) {
     return {
       httpStatus: response.status,
       data: responseData,
+      messageId: extractMessageId(data),
+      providerStatus: extractProviderStatus(data),
     };
   } catch (error) {
     if (error.code === "PABBLY_REQUEST_FAILED") throw error;
@@ -549,8 +564,7 @@ async function sendMessage(number, message, options = {}) {
       };
 
   const result = await postToPabbly(payload);
-  const providerMessageId = extractMessageId(result.data);
-  const providerStatus = extractProviderStatus(result.data);
+  const { messageId: providerMessageId, providerStatus } = result;
 
   console.log(
     `Pabbly text sent: ${formattedNumber} | ref=${referenceId} | messageId=${providerMessageId || "n/a"} | HTTP ${result.httpStatus}`,
@@ -768,8 +782,7 @@ async function sendTemplateMessage(number, options = {}) {
 
   try {
     const result = await postToPabbly(payload);
-    const providerMessageId = extractMessageId(result.data);
-    const providerStatus = extractProviderStatus(result.data);
+    const { messageId: providerMessageId, providerStatus } = result;
 
     console.log(
       `Pabbly template sent: ${formattedNumber} | template=${templateName} | ref=${referenceId} | messageId=${providerMessageId || "n/a"} | HTTP ${result.httpStatus}`,
@@ -823,12 +836,38 @@ function cleanFileName(name) {
   return fileName;
 }
 
+function checkPdfSubmission(result, chatflow) {
+  if (chatflow && !result.messageId?.startsWith("wamid.")) {
+    const error = new Error(
+      "Pabbly did not return a WhatsApp message ID. Check Chatflow before retrying; PDF submission could not be confirmed.",
+    );
+    error.httpStatus = 502;
+    throw error;
+  }
+  return { ...result, deliveryStatus: "unconfirmed" };
+}
+
 async function sendDocument(number, file, options = {}) {
+  assertConfigured();
   const formattedNumber = validateNumber(number);
   const fileName = cleanFileName(options.fileName);
   const mimetype = resolveMimeType(options.mimetype, fileName);
   const caption = String(options.caption || "").trim();
   const referenceId = options.referenceId || randomUUID();
+  const chatflow = isChatflowMode();
+  const requestedMode = String(options.mode || "").trim().toLowerCase();
+  const templateName = String(
+    options.templateName ||
+      ((!requestedMode || requestedMode === "template") && process.env.PABBLY_PDF_TEMPLATE_NAME) || "",
+  ).trim();
+  const sendAsLink = options.sendAsLink === true || requestedMode === "link" ||
+    (!requestedMode && !templateName && DOCUMENT_MODE === "link");
+  const useTemplate = !sendAsLink && requestedMode !== "document" && Boolean(templateName);
+  if ((requestedMode === "template" || useTemplate) && (!chatflow || !templateName)) {
+    const error = new Error("PDF template mode requires Chatflow and an approved document-header template name");
+    error.httpStatus = 400;
+    throw error;
+  }
 
   let fileUrl = options.url || options.fileUrl || null;
   let driveFileId = null;
@@ -846,10 +885,26 @@ async function sendDocument(number, file, options = {}) {
     driveFileId = uploaded.fileId;
   }
 
-  const sendAsLink =
-    options.sendAsLink === true || DOCUMENT_MODE === "link";
+  if (useTemplate) {
+    const result = await sendTemplateMessage(formattedNumber, {
+      referenceId,
+      templateName,
+      languageCode: options.languageCode || process.env.PABBLY_PDF_TEMPLATE_LANGUAGE,
+      bodyParams: options.bodyParams,
+      link: fileUrl,
+      fileName,
+      allowTextFallback: false,
+    });
+    return checkPdfSubmission({
+      ...result,
+      fileUrl,
+      fileName,
+      driveFileId,
+      sentAs: "template",
+    }, chatflow);
+  }
+
   const allowTextFallback = options.fallbackToText !== false;
-  const chatflow = isChatflowMode();
 
   const message = sendAsLink
     ? [caption, fileUrl].filter(Boolean).join("\n")
@@ -895,14 +950,13 @@ async function sendDocument(number, file, options = {}) {
 
   try {
     const result = await postToPabbly(payload);
-    const providerMessageId = extractMessageId(result.data);
-    const providerStatus = extractProviderStatus(result.data);
+    const { messageId: providerMessageId, providerStatus } = result;
 
     console.log(
-      `Pabbly document sent: ${formattedNumber} | ${fileName} | ref=${referenceId} | messageId=${providerMessageId || "n/a"} | HTTP ${result.httpStatus}`,
+      `Pabbly PDF request: ${formattedNumber} | ${fileName} | ref=${referenceId} | messageId=${providerMessageId || "n/a"} | HTTP ${result.httpStatus}`,
     );
 
-    return {
+    return checkPdfSubmission({
       success: true,
       provider: "pabbly",
       mode: chatflow ? "chatflow" : "webhook",
@@ -917,7 +971,7 @@ async function sendDocument(number, file, options = {}) {
       fallback: null,
       httpStatus: result.httpStatus,
       response: result.data,
-    };
+    }, chatflow);
   } catch (error) {
     if (sendAsLink || !allowTextFallback || !canRetryAsText(error) ||
         !/invalid (media link|file type)/i.test(error.message)) {
@@ -937,14 +991,14 @@ async function sendDocument(number, file, options = {}) {
       { referenceId },
     );
 
-    return {
+    return checkPdfSubmission({
       ...textResult,
       fileName,
       fileUrl,
       driveFileId,
       fallback: "text",
       sentAs: "link",
-    };
+    }, chatflow);
   }
 }
 
