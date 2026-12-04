@@ -1,5 +1,12 @@
 const whatsappService = require("../services/whatsappService");
 
+function errorStatus(error) {
+  if (error?.code === "PABBLY_NOT_CONFIGURED") return 503;
+  if (error?.code === "PABBLY_RATE_LIMITED") return 429;
+  if (error?.httpStatus) return error.httpStatus;
+  return 500;
+}
+
 function getWhatsAppQR(req, res) {
   return res.status(200).json({
     success: true,
@@ -41,7 +48,7 @@ const sendMessage = async (req, res) => {
   } catch (error) {
     console.error("WhatsApp send error:", error);
 
-    return res.status(500).json({
+    return res.status(errorStatus(error)).json({
       success: false,
       message: error.message || "Failed to send WhatsApp message",
     });
@@ -50,26 +57,33 @@ const sendMessage = async (req, res) => {
 
 const sharePdfDirectly = async (req, res) => {
   try {
-    const { number, caption } = req.body;
-    const file = req.file; // The PDF buffer from the frontend
+    const { number, caption, pdf_url, file_name } = req.body || {};
+    const file = req.file; // Optional PDF buffer from the frontend
 
     if (!number) {
       return res
         .status(400)
         .json({ success: false, message: "Number is required" });
     }
-    if (!file) {
-      return res
-        .status(400)
-        .json({ success: false, message: "PDF file is required" });
+    if (!file && !pdf_url) {
+      return res.status(400).json({
+        success: false,
+        message: "Either a PDF file or pdf_url is required",
+      });
     }
 
-    // Pass the Buffer directly to your existing Baileys sendDocument function
-    const result = await whatsappService.sendDocument(number, file.buffer, {
-      fileName: file.originalname || "Estimation.pdf",
-      mimetype: file.mimetype || "application/pdf",
-      caption: caption || "Here is your solar estimation.",
-    });
+    // If a public URL is already available, use it directly.
+    // Otherwise upload the PDF to Google Drive and send that link to Pabbly.
+    const result = await whatsappService.sendDocument(
+      number,
+      file ? file.buffer : null,
+      {
+        fileName: file_name || file?.originalname || "Estimation.pdf",
+        mimetype: file?.mimetype || "application/pdf",
+        caption: caption || "Here is your solar estimation.",
+        url: pdf_url || undefined,
+      },
+    );
 
     return res.status(200).json({
       success: true,
@@ -78,7 +92,7 @@ const sharePdfDirectly = async (req, res) => {
     });
   } catch (error) {
     console.error("Share PDF Error:", error);
-    return res.status(500).json({
+    return res.status(errorStatus(error)).json({
       success: false,
       message: error.message || "Failed to send PDF",
     });
@@ -234,6 +248,74 @@ async function updateFollowUpTemplate(req, res) {
   }
 }
 
+// =====================================================
+// PABBLY DELIVERY CALLBACK
+// Pabbly/Chatflow can POST message status updates here.
+// =====================================================
+async function pabblyCallback(req, res) {
+  try {
+    const expectedSecret = (process.env.PABBLY_CALLBACK_SECRET || "").trim();
+
+    if (expectedSecret) {
+      const providedSecret =
+        req.get("x-pabbly-secret") ||
+        req.body?.secret ||
+        req.query?.secret ||
+        "";
+
+      if (providedSecret !== expectedSecret) {
+        return res.status(401).json({
+          success: false,
+          message: "Invalid Pabbly callback secret",
+        });
+      }
+    }
+
+    const body = req.body || {};
+
+    const referenceId =
+      body.reference_id ||
+      body.referenceId ||
+      body.custom_id ||
+      body.customId ||
+      null;
+
+    const providerMessageId =
+      body.message_id ||
+      body.messageId ||
+      body.wamid ||
+      body.provider_message_id ||
+      body.providerMessageId ||
+      null;
+
+    const status =
+      body.status || body.event || body.message_status || body.messageStatus;
+
+    const error = body.error || body.error_message || body.errorMessage || null;
+
+    const row = await whatsappService.recordPabblyCallback({
+      referenceId,
+      providerMessageId,
+      status,
+      error,
+      payload: body,
+    });
+
+    // Always return 200 so Pabbly does not keep retrying an unmatched event.
+    return res.status(200).json({
+      success: true,
+      matched: Boolean(row),
+      followup_id: row?.id || null,
+    });
+  } catch (error) {
+    console.error("Pabbly callback error:", error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Failed to process Pabbly callback",
+    });
+  }
+}
+
 // DELETE
 async function deleteFollowUpTemplate(req, res) {
   try {
@@ -271,6 +353,7 @@ module.exports = {
   logoutWhatsApp,
   sendMessage,
   sharePdfDirectly,
+  pabblyCallback,
 
   createFollowUpTemplate,
   fetchAllFollowUpTemplates,

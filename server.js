@@ -2,7 +2,7 @@ const express = require("express");
 const cors = require("cors");
 const app = express();
 const cookieParser = require("cookie-parser");
-const { startWhatsAppSession } = require("./services/whatsappService");
+const whatsappService = require("./services/whatsappService");
 const sequelize = require("./config/db");
 const UserSeeder = require("./Seeder/UserSeed");
 const userRoutes = require("./routes/userRoutes");
@@ -31,6 +31,7 @@ require("./models/associationModel");
 
 UserSeeder.startServer();
 app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 app.use(
   cors({
@@ -77,10 +78,10 @@ app.use("/api/blogs", blogRoutes);
 
 async function bootstrap() {
   try {
-    // Start WhatsApp (restores from DB if creds exist, else shows QR)
-    if (process.env.NODE_ENV != "development") {
-      // const status = await startWhatsAppSession();
-    }
+    // WhatsApp is handled by Pabbly. There is no QR/session to restore.
+    const whatsappStatus = await whatsappService.startWhatsAppSession();
+    console.log("WhatsApp provider status:", whatsappStatus);
+
     const [result] = await sequelize.query(`
         SELECT
             current_database() AS database,
@@ -91,7 +92,6 @@ async function bootstrap() {
     `);
 
     console.log("NODE CONNECTION CHECK:", result);
-    // console.log("WhatsApp initial status:", status);
 
     const server = app.listen(3000, () => {
       console.log(`Server listening on http://localhost:3000`);
@@ -131,7 +131,7 @@ async function bootstrap() {
     process.on("SIGINT", () => shutdown("SIGINT"));
     process.on("SIGTERM", () => shutdown("SIGTERM"));
   } catch (error) {
-    console.error("Failed to start WhatsApp session:", error);
+    console.error("Failed to start server:", error);
     process.exit(1);
   }
 }

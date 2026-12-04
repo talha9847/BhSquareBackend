@@ -2,8 +2,10 @@ const express = require("express");
 const multer = require("multer");
 const {
   getWhatsAppQR,
+  logoutWhatsApp,
   sendMessage,
   sharePdfDirectly,
+  pabblyCallback,
 
   // follow-up templates
   createFollowUpTemplate,
@@ -20,8 +22,12 @@ const upload = multer({ storage: multer.memoryStorage() });
 // WHATSAPP
 // =====================================================
 router.get("/status", getWhatsAppQR);
+router.post("/logout", logoutWhatsApp);
 router.post("/send", sendMessage);
 router.post("/share-pdf", upload.single("pdf"), sharePdfDirectly);
+
+// Pabbly/Chatflow delivery status callbacks
+router.post("/pabbly/callback", pabblyCallback);
 
 // =====================================================
 // FOLLOW-UP TEMPLATES

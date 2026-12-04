@@ -730,6 +730,12 @@ CREATE TABLE agency_inventory (
 
 
 
+-- LEGACY: Baileys is no longer used. WhatsApp is sent through Pabbly.
+-- These tables are kept only so existing session data is not lost.
+-- After confirming everything works, you can drop them:
+--   DROP TABLE baileys_auth_keys;
+--   DROP TABLE baileys_sessions;
+
 CREATE TABLE baileys_sessions (
     id BIGSERIAL PRIMARY KEY,
     session_id VARCHAR(150) UNIQUE NOT NULL,

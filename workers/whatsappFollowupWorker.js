@@ -88,35 +88,46 @@ async function processOne(followup) {
   const started = Date.now();
 
   try {
+    const referenceId = `followup-${followup.id}-attempt-${followup.attempts}`;
+
     const result = await whatsappService.sendMessage(
       followup.whatsapp_number,
       followup.message,
+      { referenceId },
     );
 
     await whatsappFollowupService.markFollowupSent({
       id: followup.id,
       provider_message_id: result?.messageId ?? null,
       provider_payload: {
+        provider: result?.provider ?? "pabbly",
+        mode: result?.mode ?? null,
         success: result?.success ?? true,
         number: result?.number ?? followup.whatsapp_number,
-        jid: result?.jid ?? null,
         messageId: result?.messageId ?? null,
+        referenceId: result?.referenceId ?? referenceId,
+        providerStatus: result?.providerStatus ?? null,
+        httpStatus: result?.httpStatus ?? null,
+        response: result?.response ?? null,
       },
     });
 
     await whatsappFollowupService.logFollowupSuccess({
       followup_id: followup.id,
       attempt_no: followup.attempts,
-      http_status: null,
+      http_status: result?.httpStatus ?? 200,
       response_body: {
-        jid: result?.jid ?? null,
+        provider: result?.provider ?? "pabbly",
         messageId: result?.messageId ?? null,
+        referenceId: result?.referenceId ?? referenceId,
+        providerStatus: result?.providerStatus ?? null,
+        response: result?.response ?? null,
       },
       duration_ms: Date.now() - started,
     });
 
     console.log(
-      `[worker:${WORKER_ID}] sent followup=${followup.id} attempt=${followup.attempts} jid=${result?.jid} (${Date.now() - started}ms)`,
+      `[worker:${WORKER_ID}] sent followup=${followup.id} attempt=${followup.attempts} messageId=${result?.messageId || "n/a"} ref=${result?.referenceId || referenceId} (${Date.now() - started}ms)`,
     );
 
     return { id: followup.id, status: "sent" };
@@ -131,7 +142,7 @@ async function processOne(followup) {
       await whatsappFollowupService.markFollowupFailed({
         id: followup.id,
         error: message,
-        httpStatus: null,
+        httpStatus: err?.httpStatus ?? null,
         durationMs: Date.now() - started,
       });
     } catch (markErr) {

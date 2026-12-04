@@ -1,56 +1,74 @@
+const axios = require("axios");
 const sequelize = require("../config/db");
-const QRCode = require("qrcode");
-const qrcode = require("qrcode-terminal");
-const path = require("path");
+const { QueryTypes } = require("sequelize");
+const { randomUUID } = require("crypto");
+const { Readable } = require("stream");
 const fs = require("fs");
 
-const sessions = new Map();
+// =====================================================
+// PABBLY CONFIGURATION
+//
+// Two modes are supported:
+//
+// 1. Pabbly Connect workflow (Webhook by Pabbly trigger):
+//    PABBLY_API_URL=https://connect.pabbly.com/workflow/webhook/...
+//
+// 2. Pabbly Chatflow direct WhatsApp API:
+//    PABBLY_API_URL=https://chatflow.pabbly.com/api/v1/messages
+//    PABBLY_API_KEY=<Chatflow API token>
+//
+// Mode is auto-detected from the URL, or can be forced with
+// PABBLY_MODE=webhook | chatflow.
+// =====================================================
 
-const QR_PATH = path.join(process.cwd(), "qr.png");
-const SESSION_ID = process.env.BAILEYS_SESSION_ID || "rayvolts-dev";
+const SESSION_ID = "pabbly";
+const SOURCE = "bhsquare-backend";
 const DEFAULT_COUNTRY_CODE = process.env.WA_DEFAULT_COUNTRY_CODE || "91";
 
-const SEND_TIMEOUT_MS = 30000;
-const LOOKUP_TIMEOUT_MS = 15000;
-const READY_WAIT_MS = 25000;
-const JID_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
-const DB_CHUNK_SIZE = 500;
-const LOAD_RETRIES = 5;
-const START_RETRY_MS = 15000;
+const PABBLY_TIMEOUT_MS = Number(process.env.PABBLY_TIMEOUT_MS) || 30000;
+const DOCUMENT_MODE = String(
+  process.env.PABBLY_DOCUMENT_MODE || "document",
+).toLowerCase();
+const DRIVE_FOLDER_NAME =
+  process.env.PABBLY_DRIVE_FOLDER_NAME || "WhatsApp Shares";
 
-// number -> { jid, expires }
-const jidCache = new Map();
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// =====================================================
-// GENERIC HELPERS
-// =====================================================
-
-function withTimeout(promise, ms, label) {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`${label} timed out after ${ms}ms`)),
-      ms,
-    );
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+function getEndpoint() {
+  return (
+    process.env.PABBLY_API_URL ||
+    process.env.PABBLY_WEBHOOK_URL ||
+    ""
+  ).trim();
 }
 
-function chunk(arr, size = DB_CHUNK_SIZE) {
-  const out = [];
-  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
-  return out;
+function getApiKey() {
+  return (process.env.PABBLY_API_KEY || "").trim();
 }
 
-function restoreJSON(value, BufferJSON) {
-  if (!value) return null;
-  return JSON.parse(JSON.stringify(value), BufferJSON.reviver);
+function isChatflowMode() {
+  const forced = (process.env.PABBLY_MODE || "").trim().toLowerCase();
+  if (forced === "chatflow") return true;
+  if (forced === "webhook") return false;
+  return /chatflow\.pabbly\.com/i.test(getEndpoint());
 }
 
-function serializeJSON(value, BufferJSON) {
-  return JSON.stringify(value, BufferJSON.replacer);
+function isConfigured() {
+  if (!getEndpoint()) return false;
+  if (isChatflowMode() && !getApiKey()) return false;
+  return true;
+}
+
+function configurationError() {
+  const error = new Error(
+    isChatflowMode()
+      ? "Pabbly Chatflow is not configured. Set PABBLY_API_URL and PABBLY_API_KEY in .env"
+      : "Pabbly is not configured. Set PABBLY_API_URL (or PABBLY_WEBHOOK_URL) in .env",
+  );
+  error.code = "PABBLY_NOT_CONFIGURED";
+  return error;
+}
+
+function assertConfigured() {
+  if (!isConfigured()) throw configurationError();
 }
 
 // =====================================================
@@ -66,653 +84,529 @@ function normalizeNumber(number) {
   return n;
 }
 
-// Confirms the number is on WhatsApp and returns the real JID.
-// Results are cached so repeat sends skip the network lookup.
-async function resolveJid(sock, number) {
+function validateNumber(number) {
   const n = normalizeNumber(number);
-
   if (n.length < 11 || n.length > 15) {
     throw new Error(`Invalid phone number: ${n || "(empty)"}`);
   }
-
-  const cached = jidCache.get(n);
-  if (cached && cached.expires > Date.now()) {
-    return { jid: cached.jid, number: n };
-  }
-
-  const results = await withTimeout(
-    sock.onWhatsApp(n),
-    LOOKUP_TIMEOUT_MS,
-    "onWhatsApp lookup",
-  );
-  const found = results?.[0];
-
-  if (!found?.exists) {
-    throw new Error(`${n} is not registered on WhatsApp`);
-  }
-
-  jidCache.set(n, { jid: found.jid, expires: Date.now() + JID_CACHE_TTL_MS });
-  return { jid: found.jid, number: n };
-}
-
-// Waits for the session to become ready (covers Render wake-up and reconnects).
-async function getReadySession(timeoutMs = READY_WAIT_MS) {
-  const start = Date.now();
-
-  while (Date.now() - start < timeoutMs) {
-    const session = sessions.get(SESSION_ID);
-
-    if (!session) {
-      throw new Error("WhatsApp session not initialized");
-    }
-
-    if (
-      session.socket &&
-      (session.status === "connected" ||
-        session.status === "connected_unpersisted")
-    ) {
-      return session;
-    }
-
-    // These states will not fix themselves by waiting.
-    if (
-      ["qr_pending", "authentication_required", "replaced"].includes(
-        session.status,
-      )
-    ) {
-      throw new Error(`WhatsApp needs attention (status: ${session.status})`);
-    }
-
-    await sleep(500);
-  }
-
-  const session = sessions.get(SESSION_ID);
-  throw new Error(
-    `WhatsApp is not connected (status: ${session?.status || "unknown"}). Try again in a few seconds.`,
-  );
+  return n;
 }
 
 // =====================================================
-// LOAD AUTH STATE FROM DATABASE
-//
-// IMPORTANT: this function never swallows errors. A database
-// problem must NOT be mistaken for "no saved session", because
-// that would start a fresh login and replace the real one.
-// Fresh credentials are created only when the query succeeded
-// and returned no rows.
+// PABBLY REQUEST
 // =====================================================
 
-async function loadAuthState(session, baileys) {
-  const { BufferJSON, initAuthCreds } = baileys;
-
-  const rows = await sequelize.query(
-    `SELECT creds
-     FROM baileys_sessions
-     WHERE session_id = :sessionId`,
-    {
-      replacements: { sessionId: session.id },
-      type: sequelize.QueryTypes.SELECT,
-    },
-  );
-
-  const hasCreds =
-    rows.length > 0 &&
-    rows[0].creds &&
-    typeof rows[0].creds === "object" &&
-    Object.keys(rows[0].creds).length > 0;
-
-  if (!hasCreds) {
-    console.log("No saved session found. Initializing fresh authentication...");
-    session.persisted = false;
-    return initAuthCreds();
-  }
-
-  console.log("Restoring WhatsApp session from database...");
-
-  const creds = restoreJSON(rows[0].creds, BufferJSON);
-
-  const keyRows = await sequelize.query(
-    `SELECT key_type, key_id, key_data
-     FROM baileys_auth_keys
-     WHERE session_id = :sessionId`,
-    {
-      replacements: { sessionId: session.id },
-      type: sequelize.QueryTypes.SELECT,
-    },
-  );
-
-  const restored = new Map();
-  for (const row of keyRows) {
-    if (!restored.has(row.key_type)) {
-      restored.set(row.key_type, new Map());
-    }
-    restored
-      .get(row.key_type)
-      .set(row.key_id, restoreJSON(row.key_data, BufferJSON));
-  }
-
-  // Swap in only after everything loaded without errors.
-  session.keys = restored;
-
-  console.log(`Restored ${keyRows.length} auth key(s) from database.`);
-
-  session.persisted = true;
-  return creds;
-}
-
-async function loadAuthStateWithRetry(session, baileys) {
-  for (let attempt = 1; attempt <= LOAD_RETRIES; attempt++) {
-    try {
-      return await loadAuthState(session, baileys);
-    } catch (error) {
-      console.error(
-        `Auth load failed (attempt ${attempt}/${LOAD_RETRIES}):`,
-        error.message,
-      );
-      if (attempt === LOAD_RETRIES) throw error;
-      await sleep(2000 * attempt);
-    }
-  }
-}
-
-// =====================================================
-// PERSISTENCE (incremental + batched)
-// =====================================================
-
-// Serialize all DB writes. A failed write never breaks the chain.
-function enqueue(session, task) {
-  const run = (session.savePromise || Promise.resolve())
-    .catch(() => {})
-    .then(task);
-  session.savePromise = run.catch(() => {});
-  return run;
-}
-
-// Creds only: 1 query.
-async function persistCreds(session, transaction) {
-  const { BufferJSON } = session.baileys;
-
-  await sequelize.query(
-    `INSERT INTO baileys_sessions (session_id, creds)
-     VALUES (:sessionId, CAST(:creds AS JSONB))
-     ON CONFLICT (session_id)
-     DO UPDATE SET
-       creds = EXCLUDED.creds,
-       updated_at = CURRENT_TIMESTAMP`,
-    {
-      replacements: {
-        sessionId: session.id,
-        creds: serializeJSON(session.auth.creds, BufferJSON),
-      },
-      transaction,
-    },
-  );
-}
-
-// Changed keys only: 1 query per DB_CHUNK_SIZE keys.
-async function persistKeyChanges(session, upserts, deletes, transaction) {
-  const { BufferJSON } = session.baileys;
-
-  for (const part of chunk(upserts)) {
-    await sequelize.query(
-      `INSERT INTO baileys_auth_keys (session_id, key_type, key_id, key_data)
-       SELECT :sessionId, x.t, x.i, x.d::jsonb
-       FROM unnest(ARRAY[:types]::text[], ARRAY[:ids]::text[], ARRAY[:datas]::text[])
-            AS x(t, i, d)
-       ON CONFLICT (session_id, key_type, key_id)
-       DO UPDATE SET
-         key_data = EXCLUDED.key_data,
-         updated_at = CURRENT_TIMESTAMP`,
-      {
-        replacements: {
-          sessionId: session.id,
-          types: part.map((k) => k.type),
-          ids: part.map((k) => String(k.id)),
-          datas: part.map((k) => serializeJSON(k.value, BufferJSON)),
-        },
-        transaction,
-      },
-    );
-  }
-
-  for (const part of chunk(deletes)) {
-    await sequelize.query(
-      `DELETE FROM baileys_auth_keys b
-       USING unnest(ARRAY[:types]::text[], ARRAY[:ids]::text[]) AS x(t, i)
-       WHERE b.session_id = :sessionId
-         AND b.key_type = x.t
-         AND b.key_id = x.i`,
-      {
-        replacements: {
-          sessionId: session.id,
-          types: part.map((k) => k.type),
-          ids: part.map((k) => String(k.id)),
-        },
-        transaction,
-      },
-    );
-  }
-}
-
-// Called only after a NEW login succeeded (first scan or re-link).
-// Old rows belong to the previous identity, so they are replaced in one
-// transaction: either the new session is fully saved, or nothing changes.
-async function persistNewLogin(session) {
-  const all = [];
-  for (const [type, entries] of session.keys.entries()) {
-    for (const [id, value] of entries.entries()) {
-      all.push({ type, id, value });
-    }
-  }
-
-  await sequelize.transaction(async (transaction) => {
-    await sequelize.query(
-      `DELETE FROM baileys_auth_keys WHERE session_id = :sessionId`,
-      { replacements: { sessionId: session.id }, transaction },
-    );
-    await persistCreds(session, transaction);
-    await persistKeyChanges(session, all, [], transaction);
-  });
-
-  console.log(`WhatsApp new login saved (${all.length} keys).`);
-}
-
-// =====================================================
-// DATABASE-BACKED KEY STORE
-// Reads come from memory. Writes update memory immediately,
-// then persist only the changed keys in the background.
-// =====================================================
-
-function createDatabaseKeyStore(session) {
-  return {
-    get: async (type, ids) => {
-      const result = {};
-      const typeKeys = session.keys.get(type);
-
-      for (const id of ids) {
-        if (typeKeys?.has(id)) {
-          result[id] = typeKeys.get(id);
-        }
-      }
-
-      return result;
-    },
-
-    set: async (data) => {
-      const upserts = [];
-      const deletes = [];
-
-      for (const [type, entries] of Object.entries(data)) {
-        if (!session.keys.has(type)) {
-          session.keys.set(type, new Map());
-        }
-        const typeKeys = session.keys.get(type);
-
-        for (const [id, value] of Object.entries(entries)) {
-          if (value === null || value === undefined) {
-            typeKeys.delete(id);
-            deletes.push({ type, id });
-          } else {
-            typeKeys.set(id, value);
-            upserts.push({ type, id, value });
-          }
-        }
-      }
-
-      // Memory is already updated, so a failed DB write must not block sending.
-      if (session.persisted && (upserts.length || deletes.length)) {
-        enqueue(session, () =>
-          persistKeyChanges(session, upserts, deletes),
-        ).catch((error) => {
-          console.error("Key save error:", error.message);
-        });
-      }
-    },
+function buildHeaders() {
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
   };
+
+  const apiKey = getApiKey();
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  const extraHeaders = (process.env.PABBLY_HEADERS || "").trim();
+  if (extraHeaders) {
+    try {
+      Object.assign(headers, JSON.parse(extraHeaders));
+    } catch (error) {
+      console.warn("Invalid PABBLY_HEADERS JSON:", error.message);
+    }
+  }
+
+  return headers;
 }
 
-// =====================================================
-// QR GENERATION
-// =====================================================
+function safeResponseBody(data) {
+  if (data === null || data === undefined) return null;
 
-async function generateQR(session, qr) {
-  console.log("\nScan WhatsApp QR:\n");
-  qrcode.generate(qr, { small: true });
+  if (typeof data === "string") {
+    return data.length > 2000 ? `${data.slice(0, 2000)}...` : data;
+  }
 
   try {
-    await QRCode.toFile(QR_PATH, qr, {
-      type: "png",
-      width: 400,
-      margin: 2,
+    const raw = JSON.stringify(data);
+    if (raw.length <= 4000) return data;
+    return { truncated: true, raw: `${raw.slice(0, 4000)}...` };
+  } catch (_) {
+    return String(data).slice(0, 2000);
+  }
+}
+
+function pickPath(value, path) {
+  return path.reduce((current, key) => {
+    if (current === null || current === undefined) return undefined;
+    return current[key];
+  }, value);
+}
+
+function extractMessageId(data) {
+  if (!data || typeof data !== "object") return null;
+
+  const paths = [
+    ["message_id"],
+    ["messageId"],
+    ["wamid"],
+    ["data", "metaResponse", "messages", 0, "id"],
+    ["metaResponse", "messages", 0, "id"],
+    ["data", "message_id"],
+    ["data", "messageId"],
+    ["response", "message_id"],
+    ["response", "messageId"],
+    ["response", "id"],
+    ["data", "id"],
+    ["id"],
+  ];
+
+  for (const path of paths) {
+    const value = pickPath(data, path);
+    if (typeof value === "string" && value.trim()) return value.trim();
+    if (typeof value === "number") return String(value);
+  }
+
+  return null;
+}
+
+function extractProviderStatus(data) {
+  if (!data || typeof data !== "object") return null;
+
+  const paths = [
+    ["data", "metaResponse", "messages", 0, "message_status"],
+    ["metaResponse", "messages", 0, "message_status"],
+    ["message_status"],
+    ["data", "message_status"],
+    ["data", "status"],
+    ["status"],
+  ];
+
+  for (const path of paths) {
+    const value = pickPath(data, path);
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+
+  return null;
+}
+
+function wrapPabblyError(error) {
+  const status = error.response?.status;
+  const body = error.response?.data;
+  const bodyText =
+    typeof body === "string"
+      ? body
+      : body
+        ? JSON.stringify(body)
+        : error.message;
+
+  const wrapped = new Error(
+    status
+      ? `Pabbly request failed (${status}): ${bodyText.slice(0, 500)}`
+      : `Pabbly request failed: ${error.message}`,
+  );
+
+  wrapped.code =
+    status === 429 ? "PABBLY_RATE_LIMITED" : "PABBLY_REQUEST_FAILED";
+  wrapped.httpStatus = status || null;
+  wrapped.responseBody = bodyText ? bodyText.slice(0, 1000) : null;
+  return wrapped;
+}
+
+async function postToPabbly(payload) {
+  assertConfigured();
+
+  const endpoint = getEndpoint();
+
+  try {
+    const response = await axios.post(endpoint, payload, {
+      headers: buildHeaders(),
+      timeout: PABBLY_TIMEOUT_MS,
+      maxBodyLength: Infinity,
+      maxContentLength: Infinity,
     });
-    console.log("QR saved:", QR_PATH);
+
+    const responseData = safeResponseBody(response.data);
+
+    // Chatflow returns { success: false, error: "..." } for some failures.
+    if (
+      responseData &&
+      typeof responseData === "object" &&
+      responseData.success === false
+    ) {
+      const error = new Error(
+        `Pabbly rejected the message: ${responseData.error || "unknown error"}`,
+      );
+      error.code = "PABBLY_REQUEST_FAILED";
+      error.httpStatus = response.status >= 400 ? response.status : 502;
+      error.responseBody = responseData;
+      throw error;
+    }
+
+    return {
+      httpStatus: response.status,
+      data: responseData,
+    };
   } catch (error) {
-    console.error("Failed to save QR image:", error);
-  }
-
-  session.qr = await QRCode.toDataURL(qr);
-  session.status = "qr_pending";
-}
-
-function clearQRFile() {
-  if (fs.existsSync(QR_PATH)) {
-    try {
-      fs.unlinkSync(QR_PATH);
-    } catch (error) {
-      console.error("Failed to delete QR file:", error);
-    }
+    if (error.code === "PABBLY_REQUEST_FAILED") throw error;
+    throw wrapPabblyError(error);
   }
 }
 
 // =====================================================
-// CREATE SOCKET
+// GOOGLE DRIVE (for PDF/document links)
+//
+// Pabbly webhooks only accept JSON and have a 500 KB limit, so a
+// PDF cannot be posted directly. The PDF is uploaded to Drive and
+// a public download URL is sent to Pabbly.
 // =====================================================
 
-async function createSocket(session) {
-  const { default: makeWASocket, DisconnectReason } = session.baileys;
+let driveClient = null;
+let driveFolderId = null;
 
-  const sock = makeWASocket({
-    auth: session.auth,
-    markOnlineOnConnect: false,
-    printQRInTerminal: false,
+function getDriveClient() {
+  if (driveClient) return driveClient;
+
+  const { google } = require("googleapis");
+
+  const client = new google.auth.OAuth2(
+    process.env.GOOGLE_CLIENT_ID,
+    process.env.GOOGLE_CLIENT_SECRET,
+    "https://developers.google.com/oauthplayground",
+  );
+
+  const refreshToken = (process.env.GOOGLE_REFRESH_TOKEN || "").trim();
+  if (!refreshToken) {
+    throw new Error(
+      "GOOGLE_REFRESH_TOKEN is required to upload PDFs for Pabbly",
+    );
+  }
+
+  client.setCredentials({ refresh_token: refreshToken });
+  driveClient = google.drive({ version: "v3", auth: client });
+  return driveClient;
+}
+
+function escapeDriveQuery(value) {
+  return String(value).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
+async function getUploadFolderId() {
+  const explicitFolderId = (process.env.PABBLY_DRIVE_FOLDER_ID || "").trim();
+  if (explicitFolderId) return explicitFolderId;
+
+  if (driveFolderId) return driveFolderId;
+
+  const drive = getDriveClient();
+  const parentFolderId = (
+    process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || "root"
+  ).trim();
+
+  const existing = await drive.files.list({
+    q: `name='${escapeDriveQuery(DRIVE_FOLDER_NAME)}' and '${parentFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`,
+    fields: "files(id, name)",
+    supportsAllDrives: true,
+    includeItemsFromAllDrives: true,
   });
 
-  session.socket = sock;
+  if (existing.data.files?.length) {
+    driveFolderId = existing.data.files[0].id;
+    return driveFolderId;
+  }
 
-  // Creds change often but are small: one query.
-  sock.ev.on("creds.update", () => {
-    if (session.persisted) {
-      enqueue(session, () => persistCreds(session)).catch((error) => {
-        console.error("Credential save error:", error.message);
-      });
-    }
+  const folder = await drive.files.create({
+    requestBody: {
+      name: DRIVE_FOLDER_NAME,
+      mimeType: "application/vnd.google-apps.folder",
+      parents: [parentFolderId],
+    },
+    fields: "id",
+    supportsAllDrives: true,
   });
 
-  sock.ev.on("connection.update", async (update) => {
-    // Ignore events from a socket that has already been replaced.
-    if (session.socket && session.socket !== sock) return;
+  driveFolderId = folder.data.id;
+  return driveFolderId;
+}
 
-    const { connection, qr, lastDisconnect } = update;
+async function uploadBufferToDrive(buffer, fileName, mimetype) {
+  const drive = getDriveClient();
+  const folderId = await getUploadFolderId();
 
-    if (qr) {
-      try {
-        await generateQR(session, qr);
-      } catch (error) {
-        console.error("QR generation error:", error);
-      }
-    }
-
-    if (connection === "connecting") {
-      // Do not overwrite a pending QR with "connecting".
-      if (session.status !== "qr_pending") {
-        session.status = "connecting";
-      }
-      console.log("WhatsApp connecting...");
-    }
-
-    if (connection === "open") {
-      session.status = "connected";
-      session.qr = null;
-      clearQRFile();
-
-      // A new login was just completed: save it (replaces the old identity).
-      if (!session.persisted) {
-        try {
-          await enqueue(session, () => persistNewLogin(session));
-          session.persisted = true;
-          console.log("First WhatsApp login persisted to database.");
-        } catch (error) {
-          session.status = "connected_unpersisted";
-          console.error("Initial auth persistence failed:", error);
-          return;
-        }
-      }
-
-      console.log("WhatsApp connected successfully!");
-    }
-
-    if (connection === "close") {
-      session.socket = null;
-
-      const statusCode = lastDisconnect?.error?.output?.statusCode;
-      console.log("WhatsApp connection closed:", statusCode);
-
-      // 401: WhatsApp itself ended this linked device (removed on the phone,
-      // or invalidated). Nothing is deleted from the database here. We only
-      // prepare a fresh in-memory identity so a new QR can be scanned. The
-      // stored rows are replaced only after that new login succeeds.
-      if (statusCode === DisconnectReason.loggedOut) {
-        session.status = "authentication_required";
-        session.persisted = false;
-        console.log(
-          "WhatsApp logged out by the phone/server. Database left untouched. Waiting for a new QR scan.",
-        );
-
-        try {
-          await session.savePromise;
-          session.keys = new Map();
-          session.auth.creds = session.baileys.initAuthCreds();
-          jidCache.clear();
-          await createSocket(session);
-        } catch (error) {
-          console.error("Logout recovery error:", error);
-        }
-        return;
-      }
-
-      // 440: the same session was opened somewhere else. Reconnecting would
-      // make two instances kick each other out forever.
-      if (statusCode === DisconnectReason.connectionReplaced) {
-        session.status = "replaced";
-        console.error(
-          "Session replaced by another instance. Not reconnecting. Make sure only one backend uses this session, then restart this service.",
-        );
-        return;
-      }
-
-      session.status = "reconnecting";
-
-      if (session.reconnectTimer) {
-        clearTimeout(session.reconnectTimer);
-      }
-
-      console.log("Reconnecting WhatsApp in 3 seconds...");
-
-      session.reconnectTimer = setTimeout(async () => {
-        session.reconnectTimer = null;
-
-        try {
-          await session.savePromise;
-          await createSocket(session);
-        } catch (error) {
-          console.error("WhatsApp reconnect error:", error);
-        }
-      }, 3000);
-    }
+  const created = await drive.files.create({
+    requestBody: {
+      name: fileName,
+      parents: [folderId],
+    },
+    media: {
+      mimeType: mimetype,
+      body: Readable.from(buffer),
+    },
+    fields: "id, webViewLink, webContentLink",
+    supportsAllDrives: true,
   });
 
-  return sock;
+  const fileId = created.data.id;
+
+  // WhatsApp/Pabbly must be able to download the file without signing in.
+  await drive.permissions.create({
+    fileId,
+    requestBody: {
+      role: "reader",
+      type: "anyone",
+    },
+    supportsAllDrives: true,
+  });
+
+  return `https://drive.google.com/uc?export=download&id=${fileId}`;
 }
 
 // =====================================================
-// START WHATSAPP SESSION
+// START / STATUS / DISCONNECT
 // =====================================================
 
 async function startWhatsAppSession(sessionId = SESSION_ID) {
-  let session = sessions.get(sessionId);
+  const status = getWhatsAppStatus(sessionId);
 
-  if (session?.socket) {
-    return getWhatsAppStatus(sessionId);
+  if (status.status === "connected") {
+    console.log(`WhatsApp provider ready: Pabbly (${status.mode})`);
+  } else {
+    console.warn(
+      "WhatsApp provider not configured: set PABBLY_API_URL (and PABBLY_API_KEY for Chatflow) in .env",
+    );
   }
 
-  if (session?.starting) {
-    await session.starting;
-    return getWhatsAppStatus(sessionId);
-  }
-
-  if (!session) {
-    session = {
-      id: sessionId,
-      socket: null,
-      status: "connecting",
-      qr: null,
-      reconnectTimer: null,
-      startRetryTimer: null,
-      savePromise: Promise.resolve(),
-      starting: null,
-      persisted: false,
-      keys: new Map(),
-      auth: null,
-      baileys: null,
-    };
-    sessions.set(sessionId, session);
-  }
-
-  session.starting = (async () => {
-    try {
-      session.status = "connecting";
-
-      session.baileys = await import("@whiskeysockets/baileys");
-
-      // Throws if the database cannot be read, so we never fall back to a
-      // fresh login because of a temporary database problem.
-      const creds = await loadAuthStateWithRetry(session, session.baileys);
-
-      session.auth = {
-        creds,
-        keys: createDatabaseKeyStore(session),
-      };
-
-      await createSocket(session);
-    } catch (error) {
-      session.status = "error";
-      console.error(
-        `WhatsApp startup error (no QR will be shown, saved session untouched). Retrying in ${START_RETRY_MS / 1000}s:`,
-        error.message,
-      );
-
-      if (session.startRetryTimer) clearTimeout(session.startRetryTimer);
-      session.startRetryTimer = setTimeout(() => {
-        session.startRetryTimer = null;
-        startWhatsAppSession(sessionId).catch(() => {});
-      }, START_RETRY_MS);
-    } finally {
-      session.starting = null;
-    }
-  })();
-
-  await session.starting;
-
-  return getWhatsAppStatus(sessionId);
+  return status;
 }
 
-// =====================================================
-// GET STATUS
-// =====================================================
-
 function getWhatsAppStatus(sessionId = SESSION_ID) {
-  const session = sessions.get(sessionId);
+  const configured = isConfigured();
 
   return {
     session_id: sessionId,
-    status: session?.status || "disconnected",
-    qr: session?.qr || null,
+    provider: "pabbly",
+    mode: isChatflowMode() ? "chatflow" : "webhook",
+    status: configured ? "connected" : "not_configured",
+    qr: null,
+  };
+}
+
+async function disconnectWhatsApp() {
+  return {
+    success: true,
+    provider: "pabbly",
+    message:
+      "Pabbly is a stateless API/webhook integration. There is no WhatsApp session to disconnect.",
   };
 }
 
 // =====================================================
-// SEND MESSAGE
+// SEND TEXT
 // =====================================================
 
-async function sendMessage(number, message) {
-  if (!message || typeof message !== "string" || !message.trim()) {
-    throw new Error("Message is required");
-  }
+async function sendMessage(number, message, options = {}) {
+  const text = typeof message === "string" ? message.trim() : "";
+  if (!text) throw new Error("Message is required");
 
-  const session = await getReadySession();
-  const t0 = Date.now();
+  const formattedNumber = validateNumber(number);
+  const referenceId = options.referenceId || randomUUID();
+  const chatflow = isChatflowMode();
 
-  const { jid, number: formattedNumber } = await resolveJid(
-    session.socket,
-    number,
-  );
+  const payload = chatflow
+    ? {
+        to: Number(formattedNumber),
+        type: "text",
+        message: text,
+      }
+    : {
+        event: "whatsapp.send",
+        type: "text",
+        number: formattedNumber,
+        to: formattedNumber,
+        message: text,
+        reference_id: referenceId,
+        source: SOURCE,
+        timestamp: new Date().toISOString(),
+      };
 
-  const result = await withTimeout(
-    session.socket.sendMessage(jid, { text: message.trim() }),
-    SEND_TIMEOUT_MS,
-    "sendMessage",
-  );
+  const result = await postToPabbly(payload);
+  const providerMessageId = extractMessageId(result.data);
+  const providerStatus = extractProviderStatus(result.data);
 
   console.log(
-    `WA text sent: ${jid} | id=${result?.key?.id} | ${Date.now() - t0}ms`,
+    `Pabbly text sent: ${formattedNumber} | ref=${referenceId} | messageId=${providerMessageId || "n/a"} | HTTP ${result.httpStatus}`,
   );
 
   return {
     success: true,
+    provider: "pabbly",
+    mode: chatflow ? "chatflow" : "webhook",
     number: formattedNumber,
-    jid,
-    messageId: result?.key?.id,
+    referenceId,
+    messageId: providerMessageId,
+    providerStatus,
+    httpStatus: result.httpStatus,
+    response: result.data,
   };
 }
 
 // =====================================================
-// SEND DOCUMENT (PDF)
+// SEND DOCUMENT / PDF
 // =====================================================
 
-async function sendDocument(number, file, options = {}) {
-  if (!file) {
-    throw new Error("Document file is required");
-  }
-
-  const session = await getReadySession();
-  const t0 = Date.now();
-
-  const { jid, number: formattedNumber } = await resolveJid(
-    session.socket,
-    number,
-  );
-
-  // Normalise file to Buffer
-  const buffer = Buffer.isBuffer(file) ? file : fs.readFileSync(file);
-
-  if (!buffer.length) {
-    throw new Error("Document file is empty");
-  }
-
-  // Safe file name, always ends in .pdf
-  let fileName = String(options.fileName || "Estimation.pdf")
+function cleanFileName(name) {
+  let fileName = String(name || "Estimation.pdf")
     .replace(/[\\/:*?"<>|]/g, "_")
     .trim();
+
+  if (!fileName) fileName = "Estimation.pdf";
   if (!/\.pdf$/i.test(fileName)) fileName += ".pdf";
+  return fileName;
+}
 
+async function sendDocument(number, file, options = {}) {
+  const formattedNumber = validateNumber(number);
+  const fileName = cleanFileName(options.fileName);
   const mimetype = options.mimetype || "application/pdf";
-  const caption = options.caption || "";
+  const caption = String(options.caption || "").trim();
+  const referenceId = options.referenceId || randomUUID();
 
-  const result = await withTimeout(
-    session.socket.sendMessage(jid, {
-      document: buffer,
-      mimetype,
-      fileName,
+  let fileUrl = options.url || options.fileUrl || null;
+
+  if (!fileUrl) {
+    if (!file) throw new Error("Document file is required");
+
+    const buffer = Buffer.isBuffer(file) ? file : fs.readFileSync(file);
+    if (!buffer.length) throw new Error("Document file is empty");
+
+    fileUrl = await uploadBufferToDrive(buffer, fileName, mimetype);
+  }
+
+  const sendAsLink = DOCUMENT_MODE === "link";
+  const chatflow = isChatflowMode();
+
+  const message = sendAsLink
+    ? [caption, fileUrl].filter(Boolean).join("\n")
+    : caption;
+
+  let payload;
+
+  if (chatflow) {
+    if (sendAsLink) {
+      payload = {
+        to: Number(formattedNumber),
+        type: "text",
+        message,
+      };
+    } else {
+      payload = {
+        to: Number(formattedNumber),
+        type: "document",
+        link: fileUrl,
+        filename: fileName,
+      };
+      if (caption) payload.caption = caption;
+    }
+  } else {
+    payload = {
+      event: "whatsapp.send",
+      type: sendAsLink ? "text" : "document",
+      number: formattedNumber,
+      to: formattedNumber,
+      message,
       caption,
-    }),
-    SEND_TIMEOUT_MS,
-    "sendMessage",
-  );
+      media_url: fileUrl,
+      document_url: fileUrl,
+      link: fileUrl,
+      file_name: fileName,
+      filename: fileName,
+      mimetype,
+      reference_id: referenceId,
+      source: SOURCE,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  const result = await postToPabbly(payload);
+  const providerMessageId = extractMessageId(result.data);
+  const providerStatus = extractProviderStatus(result.data);
 
   console.log(
-    `WA document sent: ${jid} | ${fileName} | ${buffer.length} bytes | id=${result?.key?.id} | ${Date.now() - t0}ms`,
+    `Pabbly document sent: ${formattedNumber} | ${fileName} | ref=${referenceId} | messageId=${providerMessageId || "n/a"} | HTTP ${result.httpStatus}`,
   );
 
   return {
     success: true,
+    provider: "pabbly",
+    mode: chatflow ? "chatflow" : "webhook",
     number: formattedNumber,
-    jid,
-    messageId: result?.key?.id,
+    referenceId,
+    messageId: providerMessageId,
+    providerStatus,
+    fileUrl,
+    fileName,
+    httpStatus: result.httpStatus,
+    response: result.data,
   };
 }
 
 // =====================================================
-// EXPORT
+// DELIVERY CALLBACK (optional)
+//
+// Configure Pabbly/Chatflow to call:
+//   POST /api/whatsapp/pabbly/callback
+//
+// with any of these fields:
+//   reference_id / referenceId / custom_id
+//   message_id / messageId / wamid / provider_message_id
+//   status / event / message_status
+//   error / error_message
+// =====================================================
+
+async function recordPabblyCallback({
+  referenceId = null,
+  providerMessageId = null,
+  status = null,
+  error = null,
+  payload = null,
+}) {
+  if (!referenceId && !providerMessageId) return null;
+
+  const callbackPayload = {
+    callback_received_at: new Date().toISOString(),
+    last_status: status || null,
+    callback: payload || null,
+  };
+
+  const [row] = await sequelize.query(
+    `
+    UPDATE whatsapp_followups
+       SET provider_message_id = COALESCE(:providerMessageId, provider_message_id),
+           provider_payload = COALESCE(provider_payload, '{}'::jsonb)
+                              || CAST(:payload AS JSONB),
+           last_error = CASE
+                          WHEN :errorText IS NULL THEN last_error
+                          ELSE :errorText
+                        END,
+           updated_at = (NOW() AT TIME ZONE 'UTC')
+     WHERE (:referenceId IS NOT NULL
+            AND provider_payload->>'reference_id' = :referenceId)
+        OR (:providerMessageId IS NOT NULL
+            AND provider_message_id = :providerMessageId)
+     RETURNING *
+    `,
+    {
+      type: QueryTypes.SELECT,
+      replacements: {
+        referenceId,
+        providerMessageId,
+        payload: JSON.stringify(callbackPayload),
+        errorText: error ? String(error).slice(0, 2000) : null,
+      },
+    },
+  );
+
+  return row || null;
+}
+
+// =====================================================
+// FOLLOW-UP TEMPLATES (unchanged database logic)
 // =====================================================
 
 const VALID_TEMPLATE_TYPES = [
@@ -724,7 +618,6 @@ const VALID_TEMPLATE_TYPES = [
   "payment",
 ];
 
-// READ ALL
 async function fetchFollowUpTemplates() {
   try {
     const data = await sequelize.query(
@@ -744,7 +637,6 @@ async function fetchFollowUpTemplates() {
   }
 }
 
-// READ ONE
 async function fetchFollowUpTemplateById(id) {
   try {
     if (!id) throw new Error("Template id is required");
@@ -770,7 +662,6 @@ async function fetchFollowUpTemplateById(id) {
   }
 }
 
-// CREATE
 async function createFollowUpTemplate({ name, type, message }) {
   try {
     const cleanName = String(name || "").trim();
@@ -806,7 +697,6 @@ async function createFollowUpTemplate({ name, type, message }) {
   }
 }
 
-// UPDATE
 async function updateFollowUpTemplate({ id, name, type, message }) {
   try {
     if (!id) throw new Error("Template id is required");
@@ -851,7 +741,6 @@ async function updateFollowUpTemplate({ id, name, type, message }) {
   }
 }
 
-// DELETE
 async function deleteFollowUpTemplate(id) {
   try {
     if (!id) throw new Error("Template id is required");
@@ -883,6 +772,9 @@ module.exports = {
   getWhatsAppStatus,
   sendMessage,
   sendDocument,
+  disconnectWhatsApp,
+  isConfigured,
+  recordPabblyCallback,
 
   fetchFollowUpTemplates,
   fetchFollowUpTemplateById,
