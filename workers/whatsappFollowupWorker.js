@@ -16,6 +16,20 @@ const REAP_AFTER_MIN = Number(process.env.WHATSAPP_WORKER_REAP_MIN) || 10;
 const SEND_CONCURRENCY = Number(process.env.WHATSAPP_WORKER_CONCURRENCY) || 1;
 const SEND_GAP_MS = Number(process.env.WHATSAPP_WORKER_GAP_MS) || 3000;
 
+// auto   = use the mapped Pabbly template when available, otherwise text
+// text   = always send the follow-up message as free text
+const SEND_MODE = String(
+  process.env.WHATSAPP_FOLLOWUP_SEND_MODE || "auto",
+)
+  .trim()
+  .toLowerCase();
+const TEMPLATE_FALLBACK_TO_TEXT =
+  String(
+    process.env.WHATSAPP_FOLLOWUP_TEMPLATE_FALLBACK || "true",
+  )
+    .trim()
+    .toLowerCase() !== "false";
+
 // Timestamps are TIMESTAMP (no tz), stored as UTC
 const UTC_NOW = "(NOW() AT TIME ZONE 'UTC')";
 
@@ -90,20 +104,26 @@ async function processOne(followup) {
   try {
     const referenceId = `followup-${followup.id}-attempt-${followup.attempts}`;
 
-    // If the selected app template is mapped to an approved Pabbly template,
-    // send that template. Free text is only deliverable inside WhatsApp's
-    // 24-hour customer-service window.
+    // The app template's message can always be sent as free text. If it has a
+    // mapping to an approved Pabbly template, that template is preferred
+    // (unless WHATSAPP_FOLLOWUP_SEND_MODE=text). Free text is only deliverable
+    // inside WhatsApp's 24-hour customer-service window.
     let templateConfig = null;
     let leadName = "";
 
-    if (followup.template_id) {
+    if (!followup.pabbly_template && SEND_MODE !== "text" && followup.template_id) {
       templateConfig = await whatsappService.getFollowUpTemplateConfig(
         followup.template_id,
       );
     }
 
-    if (templateConfig?.pabbly_template_name) {
-      if (followup.lead_id) {
+    const templateName =
+      followup.pabbly_template?.templateName || templateConfig?.pabbly_template_name;
+    if (templateName) {
+      const usesName = /\{\{?\s*name\s*\}?\}/i.test(
+        templateConfig?.message || "",
+      );
+      if (usesName && followup.lead_id) {
         const [lead] = await sequelize.query(
           `SELECT customer_name FROM leads WHERE id = :id LIMIT 1`,
           { type: QueryTypes.SELECT, replacements: { id: followup.lead_id } },
@@ -111,18 +131,20 @@ async function processOne(followup) {
         leadName = lead?.customer_name || "";
       }
 
-      const usesName = /\{\{?\s*name\s*\}?\}/i.test(
-        templateConfig.message || "",
-      );
-
       const result = await whatsappService.sendTemplateMessage(
         followup.whatsapp_number,
-        {
+        followup.pabbly_template ? {
+          ...followup.pabbly_template,
           referenceId,
-          templateName: templateConfig.pabbly_template_name,
+          allowTextFallback: false,
+        } : {
+          referenceId,
+          templateName,
           headerImageUrl:
             templateConfig.pabbly_header_image_url || undefined,
           bodyParams: usesName ? [leadName || "Customer"] : [],
+          fallbackText: followup.message,
+          allowTextFallback: TEMPLATE_FALLBACK_TO_TEXT,
         },
       );
 
@@ -133,8 +155,11 @@ async function processOne(followup) {
           provider: result?.provider ?? "pabbly",
           mode: result?.mode ?? null,
           success: result?.success ?? true,
-          template: true,
-          templateName: result?.templateName ?? templateConfig.pabbly_template_name,
+          template: result?.fallback !== "text",
+          templateName:
+            result?.templateName ?? templateName,
+          fallback: result?.fallback ?? null,
+          templateError: result?.templateError ?? null,
           number: result?.number ?? followup.whatsapp_number,
           messageId: result?.messageId ?? null,
           referenceId: result?.referenceId ?? referenceId,
@@ -150,9 +175,11 @@ async function processOne(followup) {
         http_status: result?.httpStatus ?? 200,
         response_body: {
           provider: result?.provider ?? "pabbly",
-          template: true,
+          template: result?.fallback !== "text",
           templateName:
-            result?.templateName ?? templateConfig.pabbly_template_name,
+            result?.templateName ?? templateName,
+          fallback: result?.fallback ?? null,
+          templateError: result?.templateError ?? null,
           messageId: result?.messageId ?? null,
           referenceId: result?.referenceId ?? referenceId,
           providerStatus: result?.providerStatus ?? null,
@@ -162,7 +189,9 @@ async function processOne(followup) {
       });
 
       console.log(
-        `[worker:${WORKER_ID}] sent template followup=${followup.id} template=${templateConfig.pabbly_template_name} attempt=${followup.attempts} messageId=${result?.messageId || "n/a"} ref=${result?.referenceId || referenceId} (${Date.now() - started}ms)`,
+        `[worker:${WORKER_ID}] sent ${
+          result?.fallback === "text" ? "text fallback for template" : "template"
+        } followup=${followup.id} template=${templateName} attempt=${followup.attempts} messageId=${result?.messageId || "n/a"} ref=${result?.referenceId || referenceId} (${Date.now() - started}ms)`,
       );
 
       return { id: followup.id, status: "sent" };
@@ -182,6 +211,7 @@ async function processOne(followup) {
         mode: result?.mode ?? null,
         success: result?.success ?? true,
         template: false,
+        sendMode: SEND_MODE,
         number: result?.number ?? followup.whatsapp_number,
         messageId: result?.messageId ?? null,
         referenceId: result?.referenceId ?? referenceId,
@@ -198,6 +228,7 @@ async function processOne(followup) {
       response_body: {
         provider: result?.provider ?? "pabbly",
         template: false,
+        sendMode: SEND_MODE,
         messageId: result?.messageId ?? null,
         referenceId: result?.referenceId ?? referenceId,
         providerStatus: result?.providerStatus ?? null,
@@ -355,7 +386,7 @@ function startWhatsappFollowupWorker() {
   };
 
   console.log(
-    `[worker:${WORKER_ID}] started (poll=${POLL_MS}ms, batch=${BATCH_SIZE}, concurrency=${SEND_CONCURRENCY}, reap=${REAP_AFTER_MIN}min)`,
+    `[worker:${WORKER_ID}] started (poll=${POLL_MS}ms, batch=${BATCH_SIZE}, concurrency=${SEND_CONCURRENCY}, reap=${REAP_AFTER_MIN}min, sendMode=${SEND_MODE}, templateFallback=${TEMPLATE_FALLBACK_TO_TEXT})`,
   );
   loop();
 }

@@ -29,6 +29,10 @@ PABBLY_CALLBACK_SECRET=
 PABBLY_FILE_SECRET=
 PUBLIC_BASE_URL=
 WA_DEFAULT_COUNTRY_CODE=91
+
+# Follow-up sending (optional)
+WHATSAPP_FOLLOWUP_SEND_MODE=auto
+WHATSAPP_FOLLOWUP_TEMPLATE_FALLBACK=true
 ```
 
 - `PABBLY_API_KEY`: required for Chatflow. Get it from Pabbly Chatflow →
@@ -44,8 +48,9 @@ WA_DEFAULT_COUNTRY_CODE=91
 - `PABBLY_FILE_SECRET`: optional HMAC secret used to protect public PDF links.
   If empty, `JWT_SECRET` is used.
 - `PUBLIC_BASE_URL`: public URL of this backend, with no trailing slash. Required
-  when Pabbly must download an uploaded PDF. If empty, the backend uses the
-  request's `Host` header. For local PDF tests, run a tunnel (for example
+  when Pabbly must download an uploaded PDF. If empty, `BACKEND_PUBLIC_URL`,
+  `RENDER_URL`, then the request's `Host` header are used (in that order). For
+  local PDF tests, run a tunnel (for example
   `cloudflared tunnel --url http://localhost:3000`) and set this to the tunnel
   URL.
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` must be
@@ -77,7 +82,7 @@ Document payload sent by the backend:
 {
   "to": 919876543210,
   "type": "document",
-  "link": "https://your-backend.example.com/api/whatsapp/files/FILE_ID?token=...",
+  "link": "https://your-backend.example.com/api/whatsapp/files/FILE_ID/Estimation.pdf?token=...",
   "caption": "Here is your solar estimation.",
   "filename": "Estimation.pdf"
 }
@@ -128,9 +133,9 @@ Map WhatsApp recipient to `number` (or `to`) and message text to `message`.
   "to": "919876543210",
   "message": "Here is your solar estimation.",
   "caption": "Here is your solar estimation.",
-  "media_url": "https://drive.google.com/uc?export=download&id=FILE_ID",
-  "document_url": "https://drive.google.com/uc?export=download&id=FILE_ID",
-  "link": "https://drive.google.com/uc?export=download&id=FILE_ID",
+  "media_url": "https://your-backend.example.com/api/whatsapp/files/FILE_ID/Estimation.pdf?token=...",
+  "document_url": "https://your-backend.example.com/api/whatsapp/files/FILE_ID/Estimation.pdf?token=...",
+  "link": "https://your-backend.example.com/api/whatsapp/files/FILE_ID/Estimation.pdf?token=...",
   "file_name": "Estimation.pdf",
   "filename": "Estimation.pdf",
   "mimetype": "application/pdf",
@@ -188,10 +193,52 @@ If `PABBLY_CALLBACK_SECRET` is set, send it in the `x-pabbly-secret` header
 |---|---|---|
 | GET | `/api/whatsapp/status` | Pabbly configuration status |
 | POST | `/api/whatsapp/logout` | No-op (Pabbly has no session) |
-| POST | `/api/whatsapp/send` | Send text `{ number, message }` or an approved template |
+| POST | `/api/whatsapp/send` | Send any text `{ number, message }` or an approved template |
 | POST | `/api/whatsapp/share-pdf` | Send PDF (`pdf` file or `pdf_url`) |
 | GET | `/api/whatsapp/files/:fileId` | Token-protected PDF proxy for Pabbly |
+| GET | `/api/whatsapp/files/:fileId/:fileName` | Same proxy with a file extension in the URL |
 | POST | `/api/whatsapp/pabbly/callback` | Delivery status callback |
+
+### Any message vs. an approved template
+
+`POST /api/whatsapp/send` is **not** limited to templates created in Pabbly.
+Send a `message` without a template name to use plain text:
+
+```json
+{ "number": "919876543210", "message": "Any text you want" }
+```
+
+A Pabbly/WhatsApp template is used only when `templateName` is present, or when
+you explicitly ask for it:
+
+```json
+{
+  "number": "919876543210",
+  "templateName": "followup",
+  "bodyParams": ["Customer Name"],
+  "fallbackToText": true,
+  "message": "Optional text to use if the template is rejected"
+}
+```
+
+Options:
+
+- `mode`: `"text"` or `"template"`. Overrides the automatic choice.
+- `fallbackToText`: defaults to `true`. If Pabbly rejects the template (for
+  example because it is missing or not approved), the same `message` is sent
+  as plain text instead of failing the request.
+
+The same fallback applies to PDFs. If Pabbly rejects a document with
+`Invalid media link` / `Invalid file type application/octet-stream`, the
+backend retries automatically as a text message containing the caption and the
+download link. You can also request link mode with `mode: "link"` or by setting
+`PABBLY_DOCUMENT_MODE=link`. The response's `data.sentAs` distinguishes a
+`link` from a `document`.
+
+> WhatsApp itself still requires an approved template for business-initiated
+> messages outside the 24-hour customer-service window. The backend can now
+> send any text, but Meta may not deliver free text outside that window. Use a
+> template when delivery is mandatory.
 
 `POST /api/whatsapp/share-pdf` accepts multipart form data:
 
@@ -266,6 +313,25 @@ Chatflow / WhatsApp Manager first.
 
 ## 8. Scheduled follow-ups with templates
 
+On **Leads → WhatsApp follow-up**, the picker loads approved templates directly
+from the connected Pabbly Chatflow account. It does not use the app's
+Follow-up Templates list. Fill any variables. Image headers use the BhSquare
+logo automatically; set `PABBLY_DEFAULT_IMAGE_HEADER_URL` to a public HTTPS
+image URL to change it. Document and video headers still require a link.
+The selected template is sent as an
+approved template, even when `WHATSAPP_FOLLOWUP_SEND_MODE=text` is set.
+Custom messages remain available without a template. Templates requiring
+unsupported fields (for example, carousel cards or dynamic buttons) appear
+but can't be selected.
+
+Before deploying, apply
+[`migrations/20261204_whatsapp_pabbly_templates.sql`](migrations/20261204_whatsapp_pabbly_templates.sql)
+to the database, then deploy the backend and frontend. The admin-only
+`GET /api/whatsapp-followups/pabbly-templates` endpoint uses the backend's
+existing Chatflow API key.
+
+### Legacy app templates
+
 Each row in `follow_up_templates` can map to an approved Pabbly template:
 
 - `pabbly_template_name`: for example `followup`.
@@ -289,3 +355,25 @@ UPDATE follow_up_templates
        pabbly_header_image_url = 'https://...'
  WHERE id = 1;
 ```
+
+### Follow-up send mode
+
+The worker can also send the app template's own message as free text, without
+creating a matching template in Pabbly. Control it with environment variables:
+
+```env
+# auto (default) = mapped Pabbly template when available, otherwise text
+# text           = always send the follow-up message as free text
+WHATSAPP_FOLLOWUP_SEND_MODE=auto
+
+# If a mapped template is rejected, retry as plain text (default: true).
+WHATSAPP_FOLLOWUP_TEMPLATE_FALLBACK=true
+```
+
+Set `WHATSAPP_FOLLOWUP_SEND_MODE=text` if you never want the worker to depend on
+Pabbly-created templates. This sends the final text saved when the follow-up
+was scheduled.
+
+> Free text delivery outside WhatsApp's 24-hour window is still subject to
+> Meta's template policy. The worker fallback keeps the follow-up from failing
+> when Pabbly rejects a template, but it cannot bypass Meta's delivery rules.

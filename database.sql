@@ -809,6 +809,7 @@ CREATE TABLE IF NOT EXISTS whatsapp_followups (
   -- what
   template_id           INTEGER NULL,                  -- matches follow_up_templates.id
   template_name         VARCHAR(120) NULL,             -- snapshot
+  pabbly_template       JSONB NULL,                    -- approved Chatflow send options
   message               TEXT NOT NULL,                 -- FINAL rendered text
   -- when (all UTC)
   scheduled_at          TIMESTAMP NOT NULL,            -- user's chosen time — never mutated

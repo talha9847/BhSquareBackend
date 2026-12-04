@@ -9,12 +9,18 @@ const middleware = require("../middlewares/authMiddleware");
 // Scheduling
 // ---------------------------------------------------------------------------
 // POST /api/whatsapp-followups
-// body: { lead_id, whatsapp_number, template_id?, message, scheduled_at,
+// body: { lead_id, whatsapp_number, template_id?, pabbly_template?, message, scheduled_at,
 //         timezone?, max_attempts?, idempotency_key? }
 router.post(
   "/",
   middleware.authMiddleware(["admin"]),
   whatsappFollowupController.addFollowup,
+);
+
+router.get(
+  "/pabbly-templates",
+  middleware.authMiddleware(["admin"]),
+  whatsappFollowupController.fetchPabblyTemplates,
 );
 
 // ---------------------------------------------------------------------------

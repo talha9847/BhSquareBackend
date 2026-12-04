@@ -1,5 +1,20 @@
 // controllers/whatsappFollowupController.js
 const whatsappFollowupService = require("../services/whatsappFollowupService");
+const whatsappService = require("../services/whatsappService");
+const sequelize = require("../config/db");
+const { QueryTypes } = require("sequelize");
+
+function isFollowupId(id) {
+  return /^[1-9][0-9]{0,18}$/.test(id) && BigInt(id) <= 9223372036854775807n;
+}
+
+async function fetchPabblyTemplates(req, res) {
+  try {
+    return res.json({ success: true, data: await whatsappService.fetchPabblyTemplates() });
+  } catch (error) {
+    return res.status(error.httpStatus || 503).json({ success: false, message: error.message });
+  }
+}
 
 // ---------------------------------------------------------------------------
 // POST /api/whatsapp-followups
@@ -11,6 +26,7 @@ async function addFollowup(req, res) {
       lead_id,
       whatsapp_number,
       template_id = null,
+      pabbly_template = null,
       message,
       scheduled_at,
       timezone = "Asia/Kolkata",
@@ -36,7 +52,10 @@ async function addFollowup(req, res) {
           "whatsapp_number must be digits only, with country code, no '+' or leading zero",
       });
     }
-    if (!message || !String(message).trim()) {
+    if (template_id && pabbly_template) {
+      return res.status(400).json({ success: false, message: "Select only one template" });
+    }
+    if (!pabbly_template && (typeof message !== "string" || !message.trim())) {
       return res
         .status(400)
         .json({ success: false, message: "message is required" });
@@ -60,11 +79,15 @@ async function addFollowup(req, res) {
     }
 
     // --- create ---
+    const approved = pabbly_template
+      ? await whatsappService.preparePabblyFollowup(pabbly_template)
+      : null;
     const row = await whatsappFollowupService.scheduleFollowup({
       lead_id,
       whatsapp_number: String(whatsapp_number),
       template_id,
-      message: String(message),
+      message: approved?.message ?? message.trim(),
+      pabbly_template: approved?.options ?? null,
       scheduled_at: when, // UTC
       timezone,
       max_attempts,
@@ -86,7 +109,7 @@ async function addFollowup(req, res) {
         message: "Duplicate follow-up (idempotency_key already used)",
       });
     }
-    return res.status(500).json({
+    return res.status(error.httpStatus || (error.code === "PABBLY_NOT_CONFIGURED" ? 503 : 500)).json({
       success: false,
       message: error.message || "Internal server error",
     });
@@ -201,16 +224,12 @@ async function cancelFollowup(req, res) {
 async function fetchFollowupById(req, res) {
   try {
     const { id } = req.params;
-    const row = (await whatsappFollowupService.findFollowupByProviderMessageId)
-      ? null
-      : null;
-
-    // use the service's generic lookup (add findFollowupById if you want one)
-    const { sequelize } = require("../models");
-    const { QueryTypes } = require("sequelize");
+    if (!isFollowupId(id)) {
+      return res.status(404).json({ success: false, message: "Follow-up not found" });
+    }
     const [found] = await sequelize.query(
       `SELECT * FROM whatsapp_followups WHERE id = :id LIMIT 1`,
-      { type: QueryTypes.SELECT, replacements: { id: Number(id) } },
+      { type: QueryTypes.SELECT, replacements: { id } },
     );
 
     if (!found) {
@@ -237,8 +256,9 @@ async function fetchFollowupById(req, res) {
 async function fetchFollowupLogs(req, res) {
   try {
     const { id } = req.params;
-    const { sequelize } = require("../models");
-    const { QueryTypes } = require("sequelize");
+    if (!isFollowupId(id)) {
+      return res.status(404).json({ success: false, message: "Follow-up not found" });
+    }
 
     const rows = await sequelize.query(
       `
@@ -247,7 +267,7 @@ async function fetchFollowupLogs(req, res) {
       WHERE followup_id = :id
       ORDER BY attempt_no ASC
       `,
-      { type: QueryTypes.SELECT, replacements: { id: Number(id) } },
+      { type: QueryTypes.SELECT, replacements: { id } },
     );
 
     return res.status(200).json({
@@ -265,6 +285,7 @@ async function fetchFollowupLogs(req, res) {
 }
 
 module.exports = {
+  fetchPabblyTemplates,
   addFollowup,
   fetchFollowupsByLead,
   fetchFollowupsByNumber,

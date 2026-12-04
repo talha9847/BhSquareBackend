@@ -28,8 +28,12 @@ router.post("/send", sendMessage);
 router.post("/share-pdf", upload.single("pdf"), sharePdfDirectly);
 
 // Public download proxy for PDFs sent to Pabbly (token-protected)
+// The optional file name makes the URL end in ".pdf", which some providers
+// require when validating the media link.
 router.get("/files/:fileId", streamPabblyFile);
 router.head("/files/:fileId", streamPabblyFile);
+router.get("/files/:fileId/:fileName", streamPabblyFile);
+router.head("/files/:fileId/:fileName", streamPabblyFile);
 
 // Pabbly/Chatflow delivery status callbacks
 router.post("/pabbly/callback", pabblyCallback);

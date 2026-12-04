@@ -11,6 +11,7 @@ function getPublicBaseUrl(req) {
   const configured = (
     process.env.PUBLIC_BASE_URL ||
     process.env.BACKEND_PUBLIC_URL ||
+    process.env.RENDER_URL ||
     ""
   ).trim();
 
@@ -56,32 +57,60 @@ const sendMessage = async (req, res) => {
       header_image_url,
       link,
       filename,
-    } = req.body;
+      mode,
+      fallbackToText,
+    } = req.body || {};
 
-    const template = templateName || template_name;
+    const template = String(templateName || template_name || "").trim();
+    const requestedMode = String(mode || "").trim().toLowerCase();
+    const wantsTemplate =
+      requestedMode !== "text" &&
+      (requestedMode === "template" || Boolean(template));
+    const text = typeof message === "string" ? message.trim() : "";
 
-    if (!number || (!message && !template)) {
+    if (!number) {
       return res.status(400).json({
         success: false,
-        message: "Number and message (or templateName) are required",
+        message: "Number is required",
       });
     }
 
-    const result = template
+    if (wantsTemplate && !template) {
+      return res.status(400).json({
+        success: false,
+        message: "templateName is required for template mode",
+      });
+    }
+
+    if (!wantsTemplate && !text) {
+      return res.status(400).json({
+        success: false,
+        message: "message is required for text mode",
+      });
+    }
+
+    // Any message can be sent as text. Approved templates are optional and
+    // are only used when a templateName is supplied (or mode=template).
+    const result = wantsTemplate
       ? await whatsappService.sendTemplateMessage(number, {
           templateName: template,
           bodyParams,
           headerParams,
           headerImageUrl: headerImageUrl || header_image_url || link,
           fileName: filename,
+          fallbackText: text,
+          allowTextFallback: fallbackToText !== false,
         })
-      : await whatsappService.sendMessage(number, message);
+      : await whatsappService.sendMessage(number, text);
 
     return res.status(200).json({
       success: true,
-      message: template
-        ? "WhatsApp template sent successfully"
-        : "WhatsApp message sent successfully",
+      message:
+        result?.fallback === "text"
+          ? "WhatsApp template was not accepted; the message was sent as text"
+          : wantsTemplate
+            ? "WhatsApp template sent successfully"
+            : "WhatsApp message sent successfully",
       data: result,
     });
   } catch (error) {
@@ -96,7 +125,14 @@ const sendMessage = async (req, res) => {
 
 const sharePdfDirectly = async (req, res) => {
   try {
-    const { number, caption, pdf_url, file_name } = req.body || {};
+    const {
+      number,
+      caption,
+      pdf_url,
+      file_name,
+      mode,
+      fallbackToText,
+    } = req.body || {};
     const file = req.file; // Optional PDF buffer from the frontend
 
     if (!number) {
@@ -120,14 +156,19 @@ const sharePdfDirectly = async (req, res) => {
         fileName: file_name || file?.originalname || "Estimation.pdf",
         mimetype: file?.mimetype || "application/pdf",
         caption: caption || "Here is your solar estimation.",
-        url: pdf_url || undefined,
+        url: file ? undefined : pdf_url,
         baseUrl: getPublicBaseUrl(req),
+        sendAsLink: String(mode || "").trim().toLowerCase() === "link",
+        fallbackToText: ![false, "false"].includes(fallbackToText),
       },
     );
 
     return res.status(200).json({
       success: true,
-      message: "PDF sent successfully",
+      message:
+        result.sentAs === "link"
+          ? "PDF link submitted to WhatsApp"
+          : "PDF submitted to WhatsApp as an attachment",
       data: result,
     });
   } catch (error) {
@@ -148,21 +189,30 @@ async function streamPabblyFile(req, res) {
     const file = await whatsappService.getPublicDriveFile(
       fileId,
       req.query.token,
+      { metadataOnly: req.method === "HEAD" },
     );
 
     const safeName = String(file.name || "document.pdf").replace(
-      /["\r\n]/g,
+      /["\\]|[^\x20-\x7e]/g,
       "_",
     );
 
     res.setHeader("Content-Type", file.mimeType || "application/pdf");
     res.setHeader("Content-Disposition", `inline; filename="${safeName}"`);
     res.setHeader("Cache-Control", "private, max-age=300");
+    res.setHeader("X-Content-Type-Options", "nosniff");
     if (file.size) res.setHeader("Content-Length", String(file.size));
 
     if (req.method === "HEAD") {
-      file.stream.destroy();
+      if (file.stream) file.stream.destroy();
       return res.status(200).end();
+    }
+
+    if (!file.stream) {
+      return res.status(502).json({
+        success: false,
+        message: "Failed to download file from Google Drive",
+      });
     }
 
     file.stream.on("error", (error) => {

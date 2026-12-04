@@ -229,14 +229,15 @@ async function postToPabbly(payload) {
     if (
       responseData &&
       typeof responseData === "object" &&
-      responseData.success === false
+      (responseData.success === false || responseData.status === "error")
     ) {
       const error = new Error(
-        `Pabbly rejected the message: ${responseData.error || "unknown error"}`,
+        `Pabbly rejected the message: ${responseData.error || responseData.message || "unknown error"}`,
       );
       error.code = "PABBLY_REQUEST_FAILED";
       error.httpStatus = response.status >= 400 ? response.status : 502;
       error.responseBody = responseData;
+      error.providerRejected = true;
       throw error;
     }
 
@@ -248,6 +249,12 @@ async function postToPabbly(payload) {
     if (error.code === "PABBLY_REQUEST_FAILED") throw error;
     throw wrapPabblyError(error);
   }
+}
+
+// Retry explicit rejections only, not ambiguous delivery failures such as 502.
+function canRetryAsText(error) {
+  return error?.code === "PABBLY_REQUEST_FAILED" &&
+    (error.providerRejected || [400, 404, 422].includes(error.httpStatus));
 }
 
 // =====================================================
@@ -286,6 +293,16 @@ function getDriveClient() {
 
 function escapeDriveQuery(value) {
   return String(value).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
+// Multer (and some browsers) report application/octet-stream for Blobs.
+// Pabbly rejects that MIME type, so fall back to the file extension.
+function resolveMimeType(mimetype, fileName) {
+  const clean = String(mimetype || "")
+    .trim()
+    .toLowerCase();
+  if (clean && clean !== "application/octet-stream") return clean;
+  return /\.pdf$/i.test(fileName) ? "application/pdf" : clean || "application/octet-stream";
 }
 
 async function getUploadFolderId() {
@@ -349,11 +366,12 @@ function normalizeBaseUrl(value) {
     .replace(/\/+$/, "");
 }
 
-function buildPublicFileUrl(fileId, baseUrl) {
+function buildPublicFileUrl(fileId, baseUrl, fileName = null) {
   const base =
     normalizeBaseUrl(baseUrl) ||
     normalizeBaseUrl(process.env.PUBLIC_BASE_URL) ||
-    normalizeBaseUrl(process.env.BACKEND_PUBLIC_URL);
+    normalizeBaseUrl(process.env.BACKEND_PUBLIC_URL) ||
+    normalizeBaseUrl(process.env.RENDER_URL);
 
   if (!base) {
     throw new Error(
@@ -363,10 +381,28 @@ function buildPublicFileUrl(fileId, baseUrl) {
 
   const token = getFileToken(fileId);
   const query = token ? `?token=${encodeURIComponent(token)}` : "";
-  return `${base}/api/whatsapp/files/${encodeURIComponent(fileId)}${query}`;
+  const safeName = fileName
+    ? encodeURIComponent(
+        String(fileName)
+          .replace(/[\\/:*?"<>|]/g, "_")
+          .trim(),
+      )
+    : "";
+
+  // Include the real file name so providers that validate the URL extension
+  // (Pabbly inspects the link before downloading it) see e.g. ".pdf".
+  const path = `${base}/api/whatsapp/files/${encodeURIComponent(fileId)}${
+    safeName ? `/${safeName}` : ""
+  }`;
+
+  return `${path}${query}`;
 }
 
-async function getPublicDriveFile(fileId, token) {
+async function getPublicDriveFile(
+  fileId,
+  token,
+  options = {},
+) {
   if (!isValidFileToken(fileId, token)) {
     const error = new Error("Invalid or missing file token");
     error.statusCode = 403;
@@ -381,6 +417,19 @@ async function getPublicDriveFile(fileId, token) {
     supportsAllDrives: true,
   });
 
+  const name = meta.data.name || "document.pdf";
+  const resolvedMime = resolveMimeType(meta.data.mimeType, name);
+
+  // HEAD requests only need the headers; skip downloading the file body.
+  if (options.metadataOnly) {
+    return {
+      stream: null,
+      name,
+      mimeType: resolvedMime,
+      size: meta.data.size ? Number(meta.data.size) : null,
+    };
+  }
+
   const media = await drive.files.get(
     { fileId, alt: "media", supportsAllDrives: true },
     { responseType: "stream" },
@@ -388,8 +437,8 @@ async function getPublicDriveFile(fileId, token) {
 
   return {
     stream: media.data,
-    name: meta.data.name || "document.pdf",
-    mimeType: meta.data.mimeType || "application/pdf",
+    name,
+    mimeType: resolvedMime,
     size: meta.data.size ? Number(meta.data.size) : null,
   };
 }
@@ -426,7 +475,7 @@ async function uploadBufferToDrive(buffer, fileName, mimetype, options = {}) {
 
   return {
     fileId,
-    url: buildPublicFileUrl(fileId, options.baseUrl),
+    url: buildPublicFileUrl(fileId, options.baseUrl, fileName),
     webViewLink: created.data.webViewLink || null,
   };
 }
@@ -524,6 +573,141 @@ async function sendMessage(number, message, options = {}) {
 // SEND APPROVED TEMPLATE
 // =====================================================
 
+const TEMPLATE_VARIABLE = /\{\{\s*([\w]+)\s*\}\}/g;
+const DEFAULT_IMAGE_HEADER_URL =
+  "https://www.bhsquare.in/assets/bhsquare-logo-BlKM2gDN.png";
+
+function httpsMediaUrl(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" && !url.username && !url.password) return url.href;
+  } catch {
+    // Invalid or missing URL.
+  }
+  return null;
+}
+
+function templateVariables(text) {
+  const keys = [...new Set([...text.matchAll(TEMPLATE_VARIABLE)].map((m) => m[1]))];
+  return keys.every((key) => /^\d+$/.test(key))
+    ? keys.sort((a, b) => Number(a) - Number(b))
+    : keys;
+}
+
+async function fetchPabblyTemplates() {
+  assertConfigured();
+  if (!isChatflowMode()) {
+    const error = new Error("Listing Pabbly templates requires Chatflow mode");
+    error.httpStatus = 503;
+    throw error;
+  }
+
+  const endpoint = new URL(getEndpoint());
+  endpoint.pathname = endpoint.pathname.replace(/\/messages\/?$/, "/templates");
+  if (!endpoint.pathname.endsWith("/templates")) {
+    const error = new Error("Set PABBLY_API_URL to the Chatflow /messages endpoint");
+    error.httpStatus = 503;
+    throw error;
+  }
+  endpoint.search = "";
+
+  let templates;
+  try {
+    const { data } = await axios.get(endpoint.toString(), {
+      headers: buildHeaders(),
+      params: { all: "true" },
+      timeout: PABBLY_TIMEOUT_MS,
+      maxRedirects: 0,
+    });
+    templates = data?.data?.templates;
+    if (!Array.isArray(templates)) throw new Error("Unexpected template list");
+  } catch (error) {
+    console.error("Pabbly template lookup failed:", error.response?.status || error.code || "invalid response");
+    const unavailable = new Error("Could not fetch templates from Pabbly Chatflow");
+    unavailable.httpStatus = 502;
+    throw unavailable;
+  }
+
+  return templates
+    .filter((row) => row?._id && row.name && String(row.status).toUpperCase() === "APPROVED")
+    .map((row) => {
+      const components = Array.isArray(row.components) ? row.components : [];
+      const componentType = (part) => String(part?.type || "").toUpperCase();
+      const body = components.find((part) => componentType(part) === "BODY");
+      const header = components.find((part) => componentType(part) === "HEADER");
+      const message = body?.text || "";
+      const headerText = header?.text || "";
+      const headerFormat = String(header?.format || "").toUpperCase();
+      const mediaFormat = ["IMAGE", "VIDEO", "DOCUMENT"].includes(headerFormat)
+        ? headerFormat
+        : null;
+      const buttons = components.find((part) => componentType(part) === "BUTTONS")?.buttons || [];
+      const category = String(row.category || "").toUpperCase();
+      const supported = Boolean(message) &&
+        category !== "AUTHENTICATION" &&
+        (!header || headerFormat === "TEXT" || mediaFormat !== null) &&
+        components.every((part) => ["BODY", "HEADER", "FOOTER", "BUTTONS"].includes(componentType(part))) &&
+        buttons.every((button) => ["QUICK_REPLY", "PHONE_NUMBER", "URL"].includes(componentType(button)) &&
+          !button.url?.includes("{{"));
+
+      return {
+        id: row._id,
+        name: row.name,
+        language: row.language,
+        type: category.toLowerCase(),
+        message,
+        headerText,
+        bodyVariables: templateVariables(message),
+        headerVariables: templateVariables(headerText),
+        mediaFormat,
+        defaultMediaUrl: mediaFormat === "IMAGE"
+          ? httpsMediaUrl(process.env.PABBLY_DEFAULT_IMAGE_HEADER_URL) || DEFAULT_IMAGE_HEADER_URL
+          : null,
+        supported,
+      };
+    });
+}
+
+async function preparePabblyFollowup(selection) {
+  function invalid(message) {
+    const error = new Error(message);
+    error.httpStatus = 400;
+    throw error;
+  }
+  function params(values, keys, label) {
+    if (!Array.isArray(values) || values.length !== keys.length ||
+        values.some((value) => typeof value !== "string" || !value.trim())) {
+      invalid(`Fill in all ${label} template variables`);
+    }
+    return values.map((value) => value.trim());
+  }
+
+  if (typeof selection?.id !== "string") invalid("Select a Pabbly template");
+  const template = (await fetchPabblyTemplates()).find((row) => row.id === selection.id);
+  if (!template?.supported) invalid("This Pabbly template is not available for follow-ups");
+
+  const bodyParams = params(selection.bodyParams, template.bodyVariables, "body");
+  const headerParams = params(selection.headerParams, template.headerVariables, "header");
+  let link;
+  if (template.mediaFormat) {
+    const requestedLink = typeof selection.link === "string" ? selection.link.trim() : "";
+    link = httpsMediaUrl(requestedLink) || (!requestedLink && template.defaultMediaUrl);
+    if (!link) invalid(`Enter a public HTTPS URL for the ${template.mediaFormat.toLowerCase()} header`);
+  }
+
+  return {
+    message: template.message.replace(TEMPLATE_VARIABLE, (match, key) =>
+      bodyParams[template.bodyVariables.indexOf(key)] ?? match),
+    options: {
+      templateName: template.name,
+      languageCode: template.language,
+      bodyParams,
+      headerParams,
+      link,
+    },
+  };
+}
+
 async function sendTemplateMessage(number, options = {}) {
   const templateName = String(
     options.templateName || options.template_name || "",
@@ -569,32 +753,59 @@ async function sendTemplateMessage(number, options = {}) {
       };
 
   if (chatflow) {
+    if (options.languageCode) payload.languageCode = options.languageCode;
     if (bodyParams.length) payload.bodyParams = bodyParams;
     if (headerParams.length) payload.headerParams = headerParams;
     if (headerImageUrl) payload.link = headerImageUrl;
     if (fileName) payload.filename = fileName;
   }
 
-  const result = await postToPabbly(payload);
-  const providerMessageId = extractMessageId(result.data);
-  const providerStatus = extractProviderStatus(result.data);
+  const fallbackText = String(
+    options.fallbackText || options.message || options.text || "",
+  ).trim();
+  const allowTextFallback =
+    options.allowTextFallback !== false && Boolean(fallbackText);
 
-  console.log(
-    `Pabbly template sent: ${formattedNumber} | template=${templateName} | ref=${referenceId} | messageId=${providerMessageId || "n/a"} | HTTP ${result.httpStatus}`,
-  );
+  try {
+    const result = await postToPabbly(payload);
+    const providerMessageId = extractMessageId(result.data);
+    const providerStatus = extractProviderStatus(result.data);
 
-  return {
-    success: true,
-    provider: "pabbly",
-    mode: chatflow ? "chatflow" : "webhook",
-    number: formattedNumber,
-    referenceId,
-    templateName,
-    messageId: providerMessageId,
-    providerStatus,
-    httpStatus: result.httpStatus,
-    response: result.data,
-  };
+    console.log(
+      `Pabbly template sent: ${formattedNumber} | template=${templateName} | ref=${referenceId} | messageId=${providerMessageId || "n/a"} | HTTP ${result.httpStatus}`,
+    );
+
+    return {
+      success: true,
+      provider: "pabbly",
+      mode: chatflow ? "chatflow" : "webhook",
+      number: formattedNumber,
+      referenceId,
+      templateName,
+      messageId: providerMessageId,
+      providerStatus,
+      httpStatus: result.httpStatus,
+      fallback: null,
+      response: result.data,
+    };
+  } catch (error) {
+    if (!allowTextFallback || !canRetryAsText(error)) throw error;
+
+    console.warn(
+      `Pabbly rejected template "${templateName}" (${error.message}); retrying as a text message`,
+    );
+
+    const textResult = await sendMessage(formattedNumber, fallbackText, {
+      referenceId,
+    });
+
+    return {
+      ...textResult,
+      templateName,
+      fallback: "text",
+      templateError: error.message,
+    };
+  }
 }
 
 // =====================================================
@@ -608,13 +819,14 @@ function cleanFileName(name) {
 
   if (!fileName) fileName = "Estimation.pdf";
   if (!/\.pdf$/i.test(fileName)) fileName += ".pdf";
+
   return fileName;
 }
 
 async function sendDocument(number, file, options = {}) {
   const formattedNumber = validateNumber(number);
   const fileName = cleanFileName(options.fileName);
-  const mimetype = options.mimetype || "application/pdf";
+  const mimetype = resolveMimeType(options.mimetype, fileName);
   const caption = String(options.caption || "").trim();
   const referenceId = options.referenceId || randomUUID();
 
@@ -634,7 +846,9 @@ async function sendDocument(number, file, options = {}) {
     driveFileId = uploaded.fileId;
   }
 
-  const sendAsLink = DOCUMENT_MODE === "link";
+  const sendAsLink =
+    options.sendAsLink === true || DOCUMENT_MODE === "link";
+  const allowTextFallback = options.fallbackToText !== false;
   const chatflow = isChatflowMode();
 
   const message = sendAsLink
@@ -679,28 +893,59 @@ async function sendDocument(number, file, options = {}) {
     };
   }
 
-  const result = await postToPabbly(payload);
-  const providerMessageId = extractMessageId(result.data);
-  const providerStatus = extractProviderStatus(result.data);
+  try {
+    const result = await postToPabbly(payload);
+    const providerMessageId = extractMessageId(result.data);
+    const providerStatus = extractProviderStatus(result.data);
 
-  console.log(
-    `Pabbly document sent: ${formattedNumber} | ${fileName} | ref=${referenceId} | messageId=${providerMessageId || "n/a"} | HTTP ${result.httpStatus}`,
-  );
+    console.log(
+      `Pabbly document sent: ${formattedNumber} | ${fileName} | ref=${referenceId} | messageId=${providerMessageId || "n/a"} | HTTP ${result.httpStatus}`,
+    );
 
-  return {
-    success: true,
-    provider: "pabbly",
-    mode: chatflow ? "chatflow" : "webhook",
-    number: formattedNumber,
-    referenceId,
-    messageId: providerMessageId,
-    providerStatus,
-    fileUrl,
-    fileName,
-    driveFileId,
-    httpStatus: result.httpStatus,
-    response: result.data,
-  };
+    return {
+      success: true,
+      provider: "pabbly",
+      mode: chatflow ? "chatflow" : "webhook",
+      number: formattedNumber,
+      referenceId,
+      messageId: providerMessageId,
+      providerStatus,
+      fileUrl,
+      fileName,
+      driveFileId,
+      sentAs: sendAsLink ? "link" : "document",
+      fallback: null,
+      httpStatus: result.httpStatus,
+      response: result.data,
+    };
+  } catch (error) {
+    if (sendAsLink || !allowTextFallback || !canRetryAsText(error) ||
+        !/invalid (media link|file type)/i.test(error.message)) {
+      throw error;
+    }
+
+    // Pabbly sometimes rejects valid PDFs with "Invalid media link" (for
+    // example when it cannot read the Drive MIME type). The same file can
+    // still be delivered as a normal text message containing the link.
+    console.warn(
+      `Pabbly rejected document "${fileName}" (${error.message}); retrying as a text link`,
+    );
+
+    const textResult = await sendMessage(
+      formattedNumber,
+      [caption, fileUrl].filter(Boolean).join("\n"),
+      { referenceId },
+    );
+
+    return {
+      ...textResult,
+      fileName,
+      fileUrl,
+      driveFileId,
+      fallback: "text",
+      sentAs: "link",
+    };
+  }
 }
 
 // =====================================================
@@ -983,6 +1228,8 @@ module.exports = {
   getWhatsAppStatus,
   sendMessage,
   sendTemplateMessage,
+  fetchPabblyTemplates,
+  preparePabblyFollowup,
   sendDocument,
   getPublicDriveFile,
   disconnectWhatsApp,

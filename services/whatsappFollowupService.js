@@ -42,6 +42,7 @@ async function scheduleFollowup({
   lead_id,
   whatsapp_number,
   template_id = null,
+  pabbly_template = null,
   message,
   scheduled_at,
   timezone = "Asia/Kolkata",
@@ -64,11 +65,11 @@ async function scheduleFollowup({
   const [row] = await sequelize.query(
     `
     INSERT INTO whatsapp_followups (
-      lead_id, whatsapp_number, template_id, template_name, message,
+      lead_id, whatsapp_number, template_id, template_name, message, pabbly_template,
       scheduled_at, run_at, timezone, max_attempts, idempotency_key, created_by
     )
     VALUES (
-      :lead_id, :whatsapp_number, :template_id, :template_name, :message,
+      :lead_id, :whatsapp_number, :template_id, :template_name, :message, CAST(:pabbly_template AS JSONB),
       :scheduled_at, :scheduled_at, :timezone, :max_attempts, :idempotency_key, :created_by
     )
     ON CONFLICT (idempotency_key) DO UPDATE
@@ -81,8 +82,9 @@ async function scheduleFollowup({
         lead_id,
         whatsapp_number: normalizeNumber(whatsapp_number),
         template_id,
-        template_name,
+        template_name: pabbly_template?.templateName ?? template_name,
         message,
+        pabbly_template: pabbly_template ? JSON.stringify(pabbly_template) : null,
         scheduled_at: scheduledUtc,
         timezone,
         max_attempts,
