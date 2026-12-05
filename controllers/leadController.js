@@ -62,6 +62,7 @@ async function addLead(req, res) {
       number_of_panels,
       status,
       installation_type,
+      lead_temperature,
       inverter_kw,
       number_of_inverters,
     } = req.body;
@@ -92,6 +93,7 @@ async function addLead(req, res) {
       panel_wattage,
       number_of_panels,
       installation_type,
+      lead_temperature,
       inverter_kw,
       number_of_inverters,
     });
@@ -121,6 +123,7 @@ async function addLeadBySource(req, res) {
       number_of_panels,
       status,
       installation_type,
+      lead_temperature,
       inverter_kw,
       number_of_inverters,
     } = req.body;
@@ -153,6 +156,7 @@ async function addLeadBySource(req, res) {
       panel_wattage,
       number_of_panels,
       installation_type,
+      lead_temperature,
       inverter_kw,
       number_of_inverters,
     });

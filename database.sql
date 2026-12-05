@@ -1061,3 +1061,12 @@ ADD COLUMN date DATE DEFAULT CURRENT_DATE;
 
 ALTER TABLE fabrication
 ADD COLUMN date DATE DEFAULT CURRENT_DATE;
+
+
+
+ALTER TABLE leads
+ADD COLUMN lead_temperature VARCHAR(10) NOT NULL DEFAULT 'warm';
+
+ALTER TABLE leads
+ADD CONSTRAINT chk_lead_temperature
+CHECK (lead_temperature IN ('hot', 'warm', 'cold'));

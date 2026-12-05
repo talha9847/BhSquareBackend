@@ -69,6 +69,18 @@ const Lead = sequelize.define(
       defaultValue: "Residential",
     },
 
+    lead_temperature: {
+      type: DataTypes.STRING(10),
+      allowNull: false,
+      defaultValue: "warm",
+      validate: {
+        isIn: {
+          args: [["hot", "warm", "cold"]],
+          msg: "lead_temperature must be hot, warm or cold",
+        },
+      },
+    },
+
     // === tick-mark flags ===
     estimation_sent: {
       type: DataTypes.BOOLEAN,
