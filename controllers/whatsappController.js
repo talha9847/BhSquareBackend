@@ -45,6 +45,7 @@ async function logoutWhatsApp(req, res) {
 }
 
 const sendMessage = async (req, res) => {
+  console.log("i am hittttttttttttttttttttttttttttttttt");
   try {
     const {
       number,
@@ -62,7 +63,9 @@ const sendMessage = async (req, res) => {
     } = req.body || {};
 
     const template = String(templateName || template_name || "").trim();
-    const requestedMode = String(mode || "").trim().toLowerCase();
+    const requestedMode = String(mode || "")
+      .trim()
+      .toLowerCase();
     const wantsTemplate =
       requestedMode !== "text" &&
       (requestedMode === "template" || Boolean(template));
@@ -161,7 +164,8 @@ const sharePdfDirectly = async (req, res) => {
     if (bodyParams !== undefined && !Array.isArray(templateBodyParams)) {
       return res.status(400).json({
         success: false,
-        message: "bodyParams must be an array (JSON-encoded in multipart requests)",
+        message:
+          "bodyParams must be an array (JSON-encoded in multipart requests)",
       });
     }
 

@@ -256,11 +256,7 @@ async function getFileGeneration(req, res) {
     }
     const d = result.data;
     // Load template from project root
-    const templatePath = path.join(
-      __dirname,
-      "..",
-      "solar_template_FINAL.docx",
-    );
+    const templatePath = path.join(__dirname, "..", "SOLAR.docx");
     const content = fs.readFileSync(templatePath, "binary");
     const zip = new PizZip(content);
 
