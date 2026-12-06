@@ -1039,6 +1039,26 @@ async function getFileGenerationData(registrationId) {
       ],
     });
 
+    const registration = await CustomerRegistration.findOne({
+      where: { id: registrationId },
+      attributes: ["id", "customer_id"],
+      include: [
+        {
+          model: Customer,
+          as: "customer",
+          attributes: ["id", "lead_id"],
+          include: [
+            {
+              model: Lead,
+              as: "lead",
+            },
+          ],
+        },
+      ],
+    });
+
+    const lead = registration?.customer?.lead;
+
     if (!fileData) {
       return {
         success: false,
@@ -1049,6 +1069,7 @@ async function getFileGenerationData(registrationId) {
     return {
       success: true,
       data: fileData,
+      lead,
     };
   } catch (error) {
     console.error("❌ Error fetching file generation data:", error);
@@ -1234,6 +1255,7 @@ async function updateFileGenerationAndLead({
   address,
   panel_capacity,
   inverter_capacity,
+  installation_date,
 }) {
   const t = await sequelize.transaction();
 
@@ -1260,6 +1282,7 @@ async function updateFileGenerationAndLead({
         beneficiary_address: address,
         panel_capacity,
         inverter_capacity,
+        installation_date,
       },
       { transaction: t },
     );

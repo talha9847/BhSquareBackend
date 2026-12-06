@@ -43,6 +43,10 @@ const FileGeneration = sequelize.define(
     consumer_number: {
       type: DataTypes.STRING(50),
     },
+    installation_date: {
+      type: DataTypes.DATEONLY,
+      allowNull: true,
+    },
 
     registration_date: {
       type: DataTypes.DATEONLY,

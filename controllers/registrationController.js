@@ -255,6 +255,7 @@ async function getFileGeneration(req, res) {
       return res.status(404).json(result);
     }
     const d = result.data;
+    const lead = result.lead;
     // Load template from project root
     const templatePath = path.join(__dirname, "..", "SOLAR.docx");
     const content = fs.readFileSync(templatePath, "binary");
@@ -285,13 +286,15 @@ async function getFileGeneration(req, res) {
         d.inverter_capacity != null
           ? Number(d.inverter_capacity).toFixed(2)
           : "",
-
+      INSTALLATION_DATE: d.installation_date,
       TOTAL_CAPACITY:
         d.inverter_quantity != null && d.inverter_capacity != null
           ? (d.inverter_quantity * Number(d.inverter_capacity)).toFixed(2)
           : "",
 
       INVERTER_QUANTITY: d.inverter_quantity ?? "",
+      CS_NO: d.cs_no,
+      CONTACT_NO: lead.contact_number,
     });
 
     const buffer = doc.getZip().generate({ type: "nodebuffer" });
@@ -411,8 +414,14 @@ async function updateFileGenerationAndLead(req, res) {
   try {
     const { registrationId, leadId } = req.params;
 
-    const { name, contact, address, panel_capacity, inverter_capacity } =
-      req.body;
+    const {
+      name,
+      contact,
+      address,
+      panel_capacity,
+      inverter_capacity,
+      installation_date,
+    } = req.body;
 
     const result = await registrationService.updateFileGenerationAndLead({
       registrationId,
@@ -422,6 +431,7 @@ async function updateFileGenerationAndLead(req, res) {
       address,
       panel_capacity,
       inverter_capacity,
+      installation_date,
     });
 
     if (!result.success) {

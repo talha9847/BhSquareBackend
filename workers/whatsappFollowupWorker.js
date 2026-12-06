@@ -8,7 +8,7 @@ const { QueryTypes } = require("sequelize");
 // Config
 // ---------------------------------------------------------------------------
 const WORKER_ID = process.env.WHATSAPP_WORKER_ID || `worker-${process.pid}`;
-const POLL_MS = Number(process.env.WHATSAPP_WORKER_POLL_MS) || 15_000;
+const POLL_MS = Number(process.env.WHATSAPP_WORKER_POLL_MS) || 300_000;
 const BATCH_SIZE = Number(process.env.WHATSAPP_WORKER_BATCH) || 10;
 const REAP_AFTER_MIN = Number(process.env.WHATSAPP_WORKER_REAP_MIN) || 10;
 
@@ -18,15 +18,11 @@ const SEND_GAP_MS = Number(process.env.WHATSAPP_WORKER_GAP_MS) || 3000;
 
 // auto   = use the mapped Pabbly template when available, otherwise text
 // text   = always send the follow-up message as free text
-const SEND_MODE = String(
-  process.env.WHATSAPP_FOLLOWUP_SEND_MODE || "auto",
-)
+const SEND_MODE = String(process.env.WHATSAPP_FOLLOWUP_SEND_MODE || "auto")
   .trim()
   .toLowerCase();
 const TEMPLATE_FALLBACK_TO_TEXT =
-  String(
-    process.env.WHATSAPP_FOLLOWUP_TEMPLATE_FALLBACK || "true",
-  )
+  String(process.env.WHATSAPP_FOLLOWUP_TEMPLATE_FALLBACK || "true")
     .trim()
     .toLowerCase() !== "false";
 
@@ -111,14 +107,19 @@ async function processOne(followup) {
     let templateConfig = null;
     let leadName = "";
 
-    if (!followup.pabbly_template && SEND_MODE !== "text" && followup.template_id) {
+    if (
+      !followup.pabbly_template &&
+      SEND_MODE !== "text" &&
+      followup.template_id
+    ) {
       templateConfig = await whatsappService.getFollowUpTemplateConfig(
         followup.template_id,
       );
     }
 
     const templateName =
-      followup.pabbly_template?.templateName || templateConfig?.pabbly_template_name;
+      followup.pabbly_template?.templateName ||
+      templateConfig?.pabbly_template_name;
     if (templateName) {
       const usesName = /\{\{?\s*name\s*\}?\}/i.test(
         templateConfig?.message || "",
@@ -133,19 +134,21 @@ async function processOne(followup) {
 
       const result = await whatsappService.sendTemplateMessage(
         followup.whatsapp_number,
-        followup.pabbly_template ? {
-          ...followup.pabbly_template,
-          referenceId,
-          allowTextFallback: false,
-        } : {
-          referenceId,
-          templateName,
-          headerImageUrl:
-            templateConfig.pabbly_header_image_url || undefined,
-          bodyParams: usesName ? [leadName || "Customer"] : [],
-          fallbackText: followup.message,
-          allowTextFallback: TEMPLATE_FALLBACK_TO_TEXT,
-        },
+        followup.pabbly_template
+          ? {
+              ...followup.pabbly_template,
+              referenceId,
+              allowTextFallback: false,
+            }
+          : {
+              referenceId,
+              templateName,
+              headerImageUrl:
+                templateConfig.pabbly_header_image_url || undefined,
+              bodyParams: usesName ? [leadName || "Customer"] : [],
+              fallbackText: followup.message,
+              allowTextFallback: TEMPLATE_FALLBACK_TO_TEXT,
+            },
       );
 
       await whatsappFollowupService.markFollowupSent({
@@ -156,8 +159,7 @@ async function processOne(followup) {
           mode: result?.mode ?? null,
           success: result?.success ?? true,
           template: result?.fallback !== "text",
-          templateName:
-            result?.templateName ?? templateName,
+          templateName: result?.templateName ?? templateName,
           fallback: result?.fallback ?? null,
           templateError: result?.templateError ?? null,
           number: result?.number ?? followup.whatsapp_number,
@@ -176,8 +178,7 @@ async function processOne(followup) {
         response_body: {
           provider: result?.provider ?? "pabbly",
           template: result?.fallback !== "text",
-          templateName:
-            result?.templateName ?? templateName,
+          templateName: result?.templateName ?? templateName,
           fallback: result?.fallback ?? null,
           templateError: result?.templateError ?? null,
           messageId: result?.messageId ?? null,
@@ -190,7 +191,9 @@ async function processOne(followup) {
 
       console.log(
         `[worker:${WORKER_ID}] sent ${
-          result?.fallback === "text" ? "text fallback for template" : "template"
+          result?.fallback === "text"
+            ? "text fallback for template"
+            : "template"
         } followup=${followup.id} template=${templateName} attempt=${followup.attempts} messageId=${result?.messageId || "n/a"} ref=${result?.referenceId || referenceId} (${Date.now() - started}ms)`,
       );
 
