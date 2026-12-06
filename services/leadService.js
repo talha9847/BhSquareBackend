@@ -837,6 +837,31 @@ async function updateLeadAndFileGeneration({
     throw error;
   }
 }
+async function updateLeadTemp(leadId, temp) {
+  try {
+    const ALLOWED_TEMP = ["hot", "warm", "cold"];
+
+    if (!ALLOWED_TEMP.includes(temp)) {
+      throw new Error("Invalid lead temperature. Allowed: hot, warm, cold");
+    }
+
+    const [updated] = await Lead.update(
+      { lead_temperature: temp },
+      { where: { id: leadId } },
+    );
+
+    if (!updated) {
+      throw new Error("Lead not found");
+    }
+
+    return {
+      leadId,
+      lead_temperature: temp,
+    };
+  } catch (error) {
+    throw error;
+  }
+}
 
 module.exports = {
   addLead,
@@ -858,4 +883,5 @@ module.exports = {
   getPendingStageCapacity,
   updateLeadAndFileGeneration,
   toggleLeadFlag,
+  updateLeadTemp,
 };

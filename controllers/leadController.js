@@ -632,7 +632,24 @@ async function updateCustomerBio(req, res) {
     });
   }
 }
+async function updateLeadTemp(req, res) {
+  try {
+    const { leadId } = req.params;
+    const { temp } = req.body;
+    const result = await leadService.updateLeadTemp(leadId, temp);
 
+    return res.status(200).json({
+      success: true,
+      message: "Lead temperature updated successfully",
+      data: result,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Something went wrong",
+    });
+  }
+}
 module.exports = {
   addLead,
   fetchPendingLeads,
@@ -654,4 +671,5 @@ module.exports = {
   getPendingStageCapacity,
   updateCustomerBio,
   updateLeadFlags,
+  updateLeadTemp,
 };

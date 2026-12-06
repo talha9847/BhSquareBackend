@@ -106,4 +106,10 @@ router.put(
   middleware.authMiddleware(["admin"]),
   leadController.updateCustomerBio,
 );
+
+router.put(
+  "/updateLeadTemp/:leadId",
+  middleware.authMiddleware(["admin"]),
+  leadController.updateLeadTemp,
+);
 module.exports = router;
