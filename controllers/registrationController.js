@@ -471,6 +471,24 @@ async function completeRegistration(req, res) {
     });
   }
 }
+async function getLastFileNo(req, res) {
+  try {
+    const lastCsNo = await registrationService.lastFileNo();
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        last_cs_no: lastCsNo,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Something went wrong",
+    });
+  }
+}
+
 module.exports = {
   getCustomersWithSummary,
   registration,
@@ -484,4 +502,5 @@ module.exports = {
   completeRegistration,
   saveTechnicalFinalization,
   getTechsForDocCollection,
+  getLastFileNo,
 };

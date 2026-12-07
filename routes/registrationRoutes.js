@@ -64,5 +64,10 @@ router.put(
   middleware.authMiddleware(["admin"]),
   registrationController.updateFileGenerationAndLead,
 );
+router.get(
+  "/lastFileNo",
+  middleware.authMiddleware(["admin"]),
+  registrationController.getLastFileNo,
+);
 
 module.exports = router;

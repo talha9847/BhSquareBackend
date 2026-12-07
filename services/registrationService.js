@@ -14,7 +14,6 @@ const { Inventory } = require("../models/inventoryModel");
 const { KitItems } = require("../models/kitItemsModels");
 const { Loan } = require("../models/loanModel");
 const { Dispatch } = require("../models/dispatchModel");
-const { registration } = require("../controllers/registrationController");
 
 // Replace the old Service Account Auth with this:
 const oauth2Client = new google.auth.OAuth2(
@@ -1318,6 +1317,21 @@ async function updateFileGenerationAndLead({
   }
 }
 
+async function lastFileNo() {
+  try {
+    const [rows] = await sequelize.query(
+      `SELECT MAX(cs_no) AS last_cs_no
+       FROM file_generation
+       WHERE cs_no IS NOT NULL AND cs_no <> ''`,
+    );
+
+    return rows[0]?.last_cs_no || null;
+  } catch (error) {
+    console.error("❌ Error fetching last file no:", error);
+    throw error;
+  }
+}
+
 module.exports = {
   getCustomersWithSummary,
   getNumberOfPanelsByLeadId,
@@ -1331,4 +1345,5 @@ module.exports = {
   updateFileGenerationAndLead,
   completeRegistration,
   getTechsForDocCollection,
+  lastFileNo,
 };
