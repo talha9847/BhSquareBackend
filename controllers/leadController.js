@@ -650,6 +650,27 @@ async function updateLeadTemp(req, res) {
     });
   }
 }
+
+async function updateNote(req, res) {
+  try {
+    const { leadId } = req.params;
+    const { note } = req.body;
+
+    const result = await leadService.updateNote(leadId, note);
+
+    return res.status(200).json({
+      success: true,
+      message: "Lead note updated successfully",
+      data: result,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Something went wrong",
+    });
+  }
+}
+
 module.exports = {
   addLead,
   fetchPendingLeads,
@@ -672,4 +693,5 @@ module.exports = {
   updateCustomerBio,
   updateLeadFlags,
   updateLeadTemp,
+  updateNote,
 };

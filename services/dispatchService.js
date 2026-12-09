@@ -408,7 +408,9 @@ async function updateFabricationByCustomerId({ customer_id }) {
 
       const calculatedCommission = total_kw * fabricator.commission_rate;
 
-      // ✅ CREATE commission (correct place)
+      console.log(total_kw); // ✅ CREATE commission (correct place)
+      if (total_kw == 0) return;
+
       commission = await FabricatorCommission.create(
         {
           customer_id,

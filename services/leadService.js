@@ -863,6 +863,30 @@ async function updateLeadTemp(leadId, temp) {
   }
 }
 
+async function updateNote(leadId, note) {
+  try {
+    if (typeof note !== "string" || !note.trim()) {
+      throw new Error("Note cannot be empty");
+    }
+
+    const [updated] = await Lead.update(
+      { note: note.trim() },
+      { where: { id: leadId } },
+    );
+
+    if (!updated) {
+      throw new Error("Lead not found");
+    }
+
+    return {
+      leadId,
+      note: note.trim(),
+    };
+  } catch (error) {
+    throw error;
+  }
+}
+
 module.exports = {
   addLead,
   getPendingLeads,
