@@ -870,7 +870,7 @@ async function updateNote(leadId, note) {
     }
 
     const [updated] = await Lead.update(
-      { note: note.trim() },
+      { notes: note.trim() },
       { where: { id: leadId } },
     );
 
@@ -908,4 +908,5 @@ module.exports = {
   updateLeadAndFileGeneration,
   toggleLeadFlag,
   updateLeadTemp,
+  updateNote,
 };
