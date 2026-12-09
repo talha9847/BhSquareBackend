@@ -8,7 +8,7 @@ const { QueryTypes } = require("sequelize");
 // Config
 // ---------------------------------------------------------------------------
 const WORKER_ID = process.env.WHATSAPP_WORKER_ID || `worker-${process.pid}`;
-const POLL_MS = Number(process.env.WHATSAPP_WORKER_POLL_MS) || 300_000;
+const POLL_MS = Number(process.env.WHATSAPP_WORKER_POLL_MS) || 1200_000;
 const BATCH_SIZE = Number(process.env.WHATSAPP_WORKER_BATCH) || 10;
 const REAP_AFTER_MIN = Number(process.env.WHATSAPP_WORKER_REAP_MIN) || 10;
 
