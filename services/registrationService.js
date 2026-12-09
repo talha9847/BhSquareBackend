@@ -206,6 +206,22 @@ async function createCustomerRegistrationWithPanels(
     });
 
     if (registration) {
+      const file = await FileGeneration.findOne({
+        where: {
+          registration_id: registration.id,
+        },
+        transaction: t,
+      });
+
+      if (file) {
+        const tm = await file.update(
+          {
+            application_number: registrationData.application_number,
+          },
+          { transaction: t },
+        );
+      }
+
       await registration.update(
         {
           application_number: registrationData.application_number,
@@ -260,7 +276,11 @@ async function createCustomerRegistrationWithPanels(
     // }
 
     await t.commit();
-    return { success: true, registration_id: registration.id };
+
+    return {
+      success: true,
+      registration_id: registration.id,
+    };
   } catch (error) {
     await t.rollback();
     console.error("❌ Error creating registration with panels:", error);
