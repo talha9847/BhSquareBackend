@@ -90,6 +90,7 @@ async function getWiringCustomerDetails() {
               attributes: [
                 "id",
                 "customer_name",
+                "notes",
                 "contact_number",
                 "address",
                 "installation_type",
@@ -125,6 +126,7 @@ async function getWiringCustomerDetails() {
       wiring_status: w.status,
       customer_id: w.customer_id,
       lead_id: w.customerForWiring?.lead?.id || null,
+      notes: w.customerForWiring?.lead?.notes || null,
       cs_no: w.customerForWiring?.registration?.file_generation?.cs_no || null,
       customer_name: w.customerForWiring?.lead?.customer_name || null,
       contact_number: w.customerForWiring?.lead?.contact_number || null,

@@ -48,6 +48,7 @@ async function getKitReadyCustomers(status) {
                 "address",
                 "installation_type",
                 "panel_wattage",
+                "notes",
                 "number_of_panels",
                 "number_of_inverters",
                 "inverter_capacity",
@@ -1469,7 +1470,13 @@ async function getLoanData() {
             {
               model: Lead,
               as: "lead",
-              attributes: ["id", "customer_name", "contact_number", "address"],
+              attributes: [
+                "id",
+                "customer_name",
+                "contact_number",
+                "address",
+                "notes",
+              ],
             },
             {
               model: CustomerRegistration,

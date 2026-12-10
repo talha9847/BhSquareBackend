@@ -32,6 +32,7 @@ async function getAllDispatches() {
                 "customer_name",
                 "address",
                 "contact_number",
+                "notes",
                 "installation_type",
               ],
             },
@@ -69,7 +70,7 @@ async function getAllDispatches() {
 
       driver_id: d.driver_id || null,
       car_id: d.car_id || null,
-
+      notes: d.customer?.lead?.notes || null,
       lead_id: d.customer?.lead?.id || null,
       customer_name: d.customer?.lead?.customer_name || null,
       address: d.customer?.lead?.address || null,
@@ -247,6 +248,7 @@ async function getAllFabrications() {
                 "customer_name",
                 "contact_number",
                 "address",
+                "notes",
                 "installation_type",
               ],
             },
@@ -278,6 +280,7 @@ async function getAllFabrications() {
       id: f.id,
       customer_id: f.customer_id,
       lead_id: f.customer.lead.id,
+      notes: f.customer.lead.notes,
       customer_name: f.customer?.lead?.customer_name || null,
       contact_number: f.customer?.lead?.contact_number || null,
       address: f.customer?.lead?.address || null,

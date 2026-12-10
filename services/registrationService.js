@@ -47,6 +47,7 @@ async function getCustomersWithSummary() {
             "number_of_inverters",
             "inverter_capacity",
             "total_capacity",
+            "notes",
             "created_at",
           ],
         },
