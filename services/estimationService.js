@@ -592,7 +592,6 @@ const getAllAgencyInventory = async () => {
     throw error;
   }
 };
-
 async function addPhaseType(data) {
   const t = await sequelize.transaction();
 
@@ -618,7 +617,17 @@ async function addPhaseType(data) {
       throw new Error("Phase type already exists");
     }
 
-    // 2. Create phase type
+    // 2. Get any existing phase type
+    const sourcePhaseType = await PhaseType.findOne({
+      order: [["id", "ASC"]],
+      transaction: t,
+    });
+
+    if (!sourcePhaseType) {
+      throw new Error("No existing phase type found to copy estimations");
+    }
+
+    // 3. Create new phase type
     const phaseType = await PhaseType.create(
       {
         name: trimmedName.toUpperCase(),
@@ -626,7 +635,7 @@ async function addPhaseType(data) {
       { transaction: t },
     );
 
-    // 3. Copy estimations from phase_type_id = 1
+    // 4. Copy estimations from existing phase type
     await sequelize.query(
       `
         INSERT INTO estimation (
@@ -645,17 +654,17 @@ async function addPhaseType(data) {
           gst,
           :newPhaseTypeId
         FROM estimation
-        WHERE phase_type_id = 1
+        WHERE phase_type_id = :sourcePhaseTypeId
       `,
       {
         replacements: {
           newPhaseTypeId: phaseType.id,
+          sourcePhaseTypeId: sourcePhaseType.id,
         },
         transaction: t,
       },
     );
 
-    // 4. Commit
     await t.commit();
 
     return phaseType;
@@ -705,24 +714,47 @@ async function updatePhaseType(id, data) {
 }
 
 async function deletePhaseType(id) {
+  const transaction = await sequelize.transaction();
+
   try {
     if (!id) {
       throw new Error("Phase type id is required");
     }
 
-    const phaseType = await PhaseType.findByPk(id);
+    // Lock existing phase type rows to prevent concurrent deletions
+    const phaseTypes = await PhaseType.findAll({
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    // Prevent deleting the last phase type
+    if (phaseTypes.length <= 1) {
+      throw new Error("At least one phase type must exist");
+    }
+
+    // Find phase type
+    const phaseType = phaseTypes.find((item) => item.id === Number(id));
 
     if (!phaseType) {
       throw new Error("Phase type not found");
     }
 
-    // Add a usage check here if phase types are referenced
-    // by another table.
+    // Delete related estimation records
+    await Estimation.destroy({
+      where: {
+        phase_type_id: id,
+      },
+      transaction,
+    });
 
-    await phaseType.destroy();
+    // Delete phase type
+    await phaseType.destroy({ transaction });
+
+    await transaction.commit();
 
     return true;
   } catch (error) {
+    await transaction.rollback();
     throw error;
   }
 }
