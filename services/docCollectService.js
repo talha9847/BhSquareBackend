@@ -12,6 +12,7 @@ const { Op } = require("sequelize");
 const { exec } = require("child_process");
 const { Backup } = require("../models/backupModel");
 const { spawn } = require("child_process");
+const { FileGeneration } = require("../models/fileGenerationModel");
 
 // Replace the old Service Account Auth with this:
 const oauth2Client = new google.auth.OAuth2(
@@ -423,6 +424,25 @@ async function getCustomerDocumentsWithFiles(customerId) {
       order: [["id", "DESC"]],
     });
 
+    const registration = await CustomerRegistration.findOne({
+      where: {
+        customer_id: customerId,
+      },
+      include: [
+        {
+          model: FileGeneration,
+          as: "file_generation",
+          required: false,
+        },
+      ],
+    });
+
+    if (!registration) {
+      throw new Error("Customer registration not found");
+    }
+
+    const fileGen = registration.file_generation;
+
     // 🔹 Step 3: Format response
     const result = {
       document_id: document.id,
@@ -431,7 +451,7 @@ async function getCustomerDocumentsWithFiles(customerId) {
       geo_coordinate: document.geo_coordinate,
       registration_number: document.registration_number,
       sub_division: document.sub_division,
-
+      cs_no: fileGen.cs_no,
       files: files.map((f) => ({
         id: f.id,
         file_name: f.file_name,
