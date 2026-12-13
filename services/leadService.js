@@ -637,105 +637,227 @@ async function getCustomerReport({ startDate, endDate }) {
 
 async function getPendingStageCapacity() {
   try {
-    // 1️⃣ Leads = Stage 1
-    const leadQuery = `
-      SELECT 
-        COUNT(*) as pending_count,
-        COALESCE(SUM(total_capacity), 0) as pending_capacity_kw
+    const query = `
+      -- 1. Leads
+      SELECT
+        1 AS stage_id,
+        'Leads' AS stage_name,
+        COUNT(*) AS pending_count,
+        COALESCE(SUM(total_capacity), 0) AS pending_capacity_kw,
+        '/leads' AS url
       FROM leads
-      WHERE status = 'pending';
+      WHERE status = 'pending'
+
+      UNION ALL
+
+      -- 2. Customers
+      SELECT
+        2,
+        'Customers',
+        COUNT(*),
+        COALESCE(SUM(l.total_capacity), 0),
+        '/customers'
+      FROM customers c
+      LEFT JOIN leads l ON l.id = c.lead_id
+      WHERE c.status = 'pending'
+
+      UNION ALL
+
+      -- 3. Name Change
+      SELECT
+        3,
+        'Name Change',
+        COUNT(*),
+        COALESCE(SUM(l.total_capacity), 0),
+        '/customers'
+      FROM customers c
+      LEFT JOIN leads l ON l.id = c.lead_id
+      WHERE c.name_change = 'required'
+
+      UNION ALL
+
+      -- 4. Document Collection
+      SELECT
+        4,
+        'Document Collection',
+        COUNT(*),
+        COALESCE(SUM(l.total_capacity), 0),
+        '/customers'
+      FROM customers c
+      LEFT JOIN leads l ON l.id = c.lead_id
+      WHERE c.status = 'pending'
+        AND c.name_change = 'unchanged'
+
+      UNION ALL
+
+      -- 5. Registration
+      SELECT
+        5,
+        'Registration',
+        COUNT(*),
+        COALESCE(SUM(l.total_capacity), 0),
+        '/registration'
+      FROM customer_registration cr
+      LEFT JOIN customers c ON c.id = cr.customer_id
+      LEFT JOIN leads l ON l.id = c.lead_id
+      WHERE cr.status = 'pending'
+
+      UNION ALL
+
+      -- 6. Loan
+      SELECT
+        6,
+        'Loan',
+        COUNT(*),
+        COALESCE(SUM(l.total_capacity), 0),
+        '/kitready'
+      FROM kit_ready kr
+      LEFT JOIN customers c ON c.id = kr.customer_id
+      LEFT JOIN leads l ON l.id = c.lead_id
+      WHERE kr.loan_status = 'pending'
+
+      UNION ALL
+
+      -- 7. Kit Ready
+      SELECT
+        7,
+        'Kit Ready',
+        COUNT(*),
+        COALESCE(SUM(l.total_capacity), 0),
+        '/kitready'
+      FROM kit_ready kr
+      LEFT JOIN customers c ON c.id = kr.customer_id
+      LEFT JOIN leads l ON l.id = c.lead_id
+      WHERE kr.status = 'pending'
+
+      UNION ALL
+
+      -- 8. Dispatch
+      SELECT
+        8,
+        'Dispatch',
+        COUNT(*),
+        COALESCE(SUM(l.total_capacity), 0),
+        '/dispatch'
+      FROM dispatch d
+      LEFT JOIN customers c ON c.id = d.customer_id
+      LEFT JOIN leads l ON l.id = c.lead_id
+      WHERE d.status = 'pending'
+
+      UNION ALL
+
+      -- 9. Fabrication
+      SELECT
+        9,
+        'Fabrication',
+        COUNT(*),
+        COALESCE(SUM(l.total_capacity), 0),
+        '/fabrication'
+      FROM fabrication f
+      LEFT JOIN customers c ON c.id = f.customer_id
+      LEFT JOIN leads l ON l.id = c.lead_id
+      WHERE f.status = 'pending'
+
+      UNION ALL
+
+      -- 10. Wiring
+      SELECT
+        10,
+        'Wiring',
+        COUNT(*),
+        COALESCE(SUM(l.total_capacity), 0),
+        '/wiring'
+      FROM wiring w
+      LEFT JOIN customers c ON c.id = w.customer_id
+      LEFT JOIN leads l ON l.id = c.lead_id
+      WHERE w.status = 'pending'
+
+      UNION ALL
+
+      -- 11. File Approval
+      SELECT
+        11,
+        'File Approval',
+        COUNT(*),
+        COALESCE(SUM(l.total_capacity), 0),
+        '/finalstage'
+      FROM final_stage fs
+      LEFT JOIN customers c ON c.id = fs.customer_id
+      LEFT JOIN leads l ON l.id = c.lead_id
+      WHERE fs.file_approved = false
+
+      UNION ALL
+
+      -- 12. File Upload
+      SELECT
+        12,
+        'File Upload',
+        COUNT(*),
+        COALESCE(SUM(l.total_capacity), 0),
+        '/finalstage'
+      FROM final_stage fs
+      LEFT JOIN customers c ON c.id = fs.customer_id
+      LEFT JOIN leads l ON l.id = c.lead_id
+      WHERE fs.file_uploaded = false
+
+      UNION ALL
+
+      -- 13. Inspection
+      SELECT
+        13,
+        'Inspection',
+        COUNT(*),
+        COALESCE(SUM(l.total_capacity), 0),
+        '/finalstage'
+      FROM final_stage fs
+      LEFT JOIN customers c ON c.id = fs.customer_id
+      LEFT JOIN leads l ON l.id = c.lead_id
+      WHERE fs.inspection = false
+
+      UNION ALL
+
+      -- 14. Redeem
+      SELECT
+        14,
+        'Redeem',
+        COUNT(*),
+        COALESCE(SUM(l.total_capacity), 0),
+        '/finalstage'
+      FROM final_stage fs
+      LEFT JOIN customers c ON c.id = fs.customer_id
+      LEFT JOIN leads l ON l.id = c.lead_id
+      WHERE fs.redeem = false
+
+      UNION ALL
+
+      -- 15. Disbursal
+      SELECT
+        15,
+        'Disbursal',
+        COUNT(*),
+        COALESCE(SUM(l.total_capacity), 0),
+        '/finalstage'
+      FROM final_stage fs
+      LEFT JOIN customers c ON c.id = fs.customer_id
+      LEFT JOIN leads l ON l.id = c.lead_id
+      WHERE fs.disbursal = false
+
+      ORDER BY stage_id ASC;
     `;
 
-    const leadResult = await sequelize.query(leadQuery, {
+    const result = await sequelize.query(query, {
       type: sequelize.QueryTypes.SELECT,
     });
 
-    const leadData = leadResult?.[0] || {
-      pending_count: 0,
-      pending_capacity_kw: 0,
-    };
-
-    // 2️⃣ Get all customer stages (original logic)
-    const stageQuery = `
-      SELECT 
-        s.id as stage_id,
-        s.stage_name as stage_name,
-
-        COUNT(cs.customer_id) FILTER (
-          WHERE cs.status = 'pending'
-        ) as pending_count,
-
-        COALESCE(
-          SUM(l.total_capacity) FILTER (
-            WHERE cs.status = 'pending'
-          ),
-          0
-        ) as pending_capacity_kw
-
-      FROM stages s
-
-      LEFT JOIN customer_stages cs
-        ON cs.stage_id = s.id
-
-      LEFT JOIN customers c
-        ON c.id = cs.customer_id
-
-      LEFT JOIN leads l
-        ON l.id = c.lead_id
-
-      GROUP BY s.id, s.stage_name
-      ORDER BY s.id ASC;
-    `;
-
-    const result = await sequelize.query(stageQuery, {
-      type: sequelize.QueryTypes.SELECT,
-    });
-
-    // 3️⃣ Shift all stages by +1
-    const shiftedStages = result.map((item) => ({
-      stage_id: item.stage_id + 1,
+    return result.map((item) => ({
+      stage_id: Number(item.stage_id),
       stage_name: item.stage_name,
-      pending_count: Number(item.pending_count || 0),
-      pending_capacity_kw: Number(item.pending_capacity_kw || 0),
-    }));
-
-    // 4️⃣ Final merge (Leads + shifted stages)
-    const finalResult = [
-      {
-        stage_id: 1,
-        stage_name: "Leads",
-        pending_count: Number(leadData.pending_count),
-        pending_capacity_kw: Number(leadData.pending_capacity_kw),
-        url: "/leads",
-      },
-      ...shiftedStages,
-    ];
-
-    // 5️⃣ URL mapping (shifted)
-    const stageUrlMap = {
-      1: "/leads",
-      2: "/customers",
-      3: "/customers",
-      4: "/customers",
-      5: "/registration",
-      6: "/kitready",
-      7: "/kitready",
-      8: "/dispatch",
-      9: "/fabrication",
-      10: "/wiring",
-      11: "/finalstage",
-      12: "/finalstage",
-      13: "/finalstage",
-      14: "/finalstage",
-      15: "/finalstage",
-    };
-
-    // 6️⃣ Attach URLs
-    return finalResult.map((item) => ({
-      ...item,
-      url: stageUrlMap[item.stage_id] || null,
+      pending_count: Number(item.pending_count),
+      pending_capacity_kw: Number(item.pending_capacity_kw),
+      url: item.url,
     }));
   } catch (error) {
+    console.error("Error fetching pending capacity:", error);
     throw error;
   }
 }
