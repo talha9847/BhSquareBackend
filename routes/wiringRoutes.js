@@ -90,21 +90,25 @@ router.get(
   middleware.authMiddleware(["technician"]),
   wiringController.getWiringCustomerDetailsById,
 );
+
 router.get(
-  "/getPendingCommissions",
+  "/getCommissions",
   middleware.authMiddleware(["admin"]),
-  wiringController.getPendingCommissions,
+  wiringController.getCommissions,
 );
+
 router.get(
-  "/getPendingSupervisorCommissions",
+  "/getSupervisorCommissions",
   middleware.authMiddleware(["admin"]),
-  wiringController.getPendingSupervisorCommissions,
+  wiringController.getSupervisorCommissions,
 );
+
 router.get(
-  "/getPendingFabricatorCommissions",
+  "/getFabricatorCommissions",
   middleware.authMiddleware(["admin"]),
-  wiringController.getPendingFabricatorCommissions,
+  wiringController.getFabricatorCommissions,
 );
+
 router.get(
   "/getFabricationDetailsById",
   middleware.authMiddleware(["fabricator"]),

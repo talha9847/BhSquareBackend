@@ -1550,12 +1550,17 @@ async function getFabricationDetailsById(fabricatorId) {
     throw error;
   }
 }
-async function getPendingCommissions() {
+
+async function getCommissions(status) {
   try {
+    const whereCondition = {};
+
+    if (status && status !== "all") {
+      whereCondition.status = status;
+    }
+
     const commissions = await Commission.findAll({
-      where: {
-        status: "pending",
-      },
+      where: whereCondition,
 
       attributes: [
         "id",
@@ -1579,7 +1584,6 @@ async function getPendingCommissions() {
             },
           ],
         },
-
         {
           model: Source,
           as: "source",
@@ -1595,18 +1599,15 @@ async function getPendingCommissions() {
       order: [["created_at", "DESC"]],
     });
 
-    // 🔥 Compute commission dynamically
     const result = commissions.map((item) => {
-      const type = item.type;
       let rate = 0;
 
-      if (type === "Residential") {
+      if (item.type === "Residential") {
         rate = item.source?.residential_commission;
-      } else if (type === "Industrial") {
-        rate = item.source?.commercial_commission;
-      } else if (type === "Commercial") {
+      } else if (item.type === "Industrial" || item.type === "Commercial") {
         rate = item.source?.commercial_commission;
       }
+
       return {
         id: item.id,
         total_kw: item.total_kw,
@@ -1614,32 +1615,30 @@ async function getPendingCommissions() {
         commission: item.commission,
         status: item.status,
         created_at: item.created_at,
-
         customer_name: item.customer?.lead?.customer_name,
         mobile: item.customer?.lead?.contact_number,
         source_name: item.source?.name,
-
-        // 🔥 ONLY ONE COMMISSION (calculated)
-        commission_per_kw: Number(rate),
+        commission_per_kw: Number(rate) || 0,
       };
     });
 
-    return {
-      success: true,
-      data: result,
-    };
+    return { success: true, data: result };
   } catch (error) {
-    console.error("❌ Error fetching commissions:", error);
+    console.error("Error fetching commissions:", error);
     throw error;
   }
 }
 
-async function getPendingSupervisorCommissions() {
+async function getSupervisorCommissions(status) {
   try {
+    const whereCondition = {};
+
+    if (status && status !== "all") {
+      whereCondition.status = status;
+    }
+
     const commissions = await SupervisorCommission.findAll({
-      where: {
-        status: "pending",
-      },
+      where: whereCondition,
 
       attributes: [
         "id",
@@ -1679,18 +1678,15 @@ async function getPendingSupervisorCommissions() {
       order: [["created_at", "DESC"]],
     });
 
-    // 🔥 Compute commission dynamically
     const result = commissions.map((item) => {
-      const type = item.type;
       let rate = 0;
 
-      if (type === "Residential") {
+      if (item.type === "Residential") {
         rate = item.supervisor?.residential_commission;
-      } else if (type === "Industrial") {
-        rate = item.supervisor?.commercial_commission;
-      } else if (type === "Commercial") {
+      } else if (item.type === "Industrial" || item.type === "Commercial") {
         rate = item.supervisor?.commercial_commission;
       }
+
       return {
         id: item.id,
         total_kw: item.total_kw,
@@ -1703,8 +1699,7 @@ async function getPendingSupervisorCommissions() {
         mobile: item.customer?.lead?.contact_number,
         source_name: item.supervisor?.name,
 
-        // 🔥 ONLY ONE COMMISSION (calculated)
-        commission_per_kw: Number(rate),
+        commission_per_kw: Number(rate) || 0,
       };
     });
 
@@ -1713,17 +1708,21 @@ async function getPendingSupervisorCommissions() {
       data: result,
     };
   } catch (error) {
-    console.error("❌ Error fetching commissions:", error);
+    console.error("Error fetching supervisor commissions:", error);
     throw error;
   }
 }
 
-async function getPendingFabricatorCommissions() {
+async function getFabricatorCommissions(status) {
   try {
+    const whereCondition = {};
+
+    if (status && status !== "all") {
+      whereCondition.status = status;
+    }
+
     const commissions = await FabricatorCommission.findAll({
-      where: {
-        status: "pending",
-      },
+      where: whereCondition,
 
       attributes: ["id", "total_kw", "commission", "status", "created_at"],
 
@@ -1751,9 +1750,7 @@ async function getPendingFabricatorCommissions() {
       order: [["created_at", "DESC"]],
     });
 
-    // 🔥 compute rate dynamically
     const result = commissions.map((item) => {
-      let rate = item.fabricator?.commission_rate;
       return {
         id: item.id,
         total_kw: item.total_kw,
@@ -1765,7 +1762,7 @@ async function getPendingFabricatorCommissions() {
         mobile: item.customer?.lead?.contact_number,
         fabricator_name: item.fabricator?.name,
 
-        commission_per_kw: Number(rate),
+        commission_per_kw: Number(item.fabricator?.commission_rate) || 0,
       };
     });
 
@@ -1774,7 +1771,7 @@ async function getPendingFabricatorCommissions() {
       data: result,
     };
   } catch (error) {
-    console.error("❌ Error fetching fabricator commissions:", error);
+    console.error("Error fetching fabricator commissions:", error);
     throw error;
   }
 }
@@ -2464,15 +2461,15 @@ module.exports = {
   moveToFinalStage,
   getWiringCustomerDetailsById,
   getFabricationDetailsById,
-  getPendingCommissions,
+  getCommissions,
   updateCommissionById,
   getCommissionsByStatus,
   getWiringCustomerDetailsByStatus,
   getWiringItemsByCustomerId,
-  getPendingSupervisorCommissions,
+  getSupervisorCommissions,
   updateSupervisorCommissionById,
   getSupervisorCommissionsByStatus,
-  getPendingFabricatorCommissions,
+  getFabricatorCommissions,
   updateFabricatorCommissionById,
   getFabricatorCommissionsByStatus,
   deleteWiringItem,

@@ -509,60 +509,94 @@ async function getFabricationDetailsById(req, res) {
   }
 }
 
-async function getPendingCommissions(req, res) {
+async function getCommissions(req, res) {
   try {
-    const result = await wiringService.getPendingCommissions();
+    const { status } = req.query;
+
+    if (status && !["pending", "paid", "all"].includes(status.toLowerCase())) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid status. Use pending, paid, or all.",
+      });
+    }
+
+    const result = await wiringService.getCommissions(status?.toLowerCase());
 
     return res.json({
       success: true,
-      message: "Pending commissions fetched successfully",
+      message: "Commissions fetched successfully",
       data: result.data,
     });
   } catch (error) {
-    console.error("❌ Controller Error:", error);
+    console.error("Controller Error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Failed to fetch pending commissions",
+      message: "Failed to fetch commissions",
     });
   }
 }
-async function getPendingSupervisorCommissions(req, res) {
+
+async function getSupervisorCommissions(req, res) {
   try {
-    const result = await wiringService.getPendingSupervisorCommissions();
+    const { status } = req.query;
+
+    if (status && !["pending", "paid", "all"].includes(status.toLowerCase())) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid status. Use pending, paid, or all.",
+      });
+    }
+
+    const result = await wiringService.getSupervisorCommissions(
+      status?.toLowerCase(),
+    );
 
     return res.json({
       success: true,
-      message: "Pending commissions fetched successfully",
+      message: "Supervisor commissions fetched successfully",
       data: result.data,
     });
   } catch (error) {
-    console.error("❌ Controller Error:", error);
+    console.error("Controller Error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Failed to fetch pending commissions",
+      message: "Failed to fetch supervisor commissions",
     });
   }
 }
-async function getPendingFabricatorCommissions(req, res) {
+
+async function getFabricatorCommissions(req, res) {
   try {
-    const result = await wiringService.getPendingFabricatorCommissions();
+    const { status } = req.query;
+
+    if (status && !["pending", "paid", "all"].includes(status.toLowerCase())) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid status. Use pending, paid, or all.",
+      });
+    }
+
+    const result = await wiringService.getFabricatorCommissions(
+      status?.toLowerCase(),
+    );
 
     return res.json({
       success: true,
-      message: "Pending commissions fetched successfully",
+      message: "Fabricator commissions fetched successfully",
       data: result.data,
     });
   } catch (error) {
-    console.error("❌ Controller Error:", error);
+    console.error("Controller Error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Failed to fetch pending commissions",
+      message: "Failed to fetch fabricator commissions",
     });
   }
 }
+
 async function updateCommission(req, res) {
   try {
     const { id } = req.params;
@@ -762,15 +796,15 @@ module.exports = {
   uploadWiringDocController,
   moveToFinalStage,
   getFabricationDetailsById,
-  getPendingCommissions,
+  getCommissions,
   updateCommission,
   getCommissionsByStatus,
   getWiringCustomerDetailsByStatus,
   getWiringItemsByCustomerId,
-  getPendingSupervisorCommissions,
+  getSupervisorCommissions,
   updateSupervisorCommission,
   getSupervisorCommissionsByStatus,
-  getPendingFabricatorCommissions,
+  getFabricatorCommissions,
   updateFabricatorCommission,
   getFabricatorCommissionsByStatus,
   deleteWiringItem,
