@@ -218,6 +218,8 @@ async function createCustomerRegistrationWithPanels(
         const tm = await file.update(
           {
             application_number: registrationData.application_number,
+            agreement_date: registrationData.agreement_date,
+            registration_date:registrationData.registration_date
           },
           { transaction: t },
         );
