@@ -219,7 +219,7 @@ async function createCustomerRegistrationWithPanels(
           {
             application_number: registrationData.application_number,
             agreement_date: registrationData.agreement_date,
-            registration_date:registrationData.registration_date
+            registration_date: registrationData.registration_date,
           },
           { transaction: t },
         );

@@ -317,6 +317,14 @@ async function completeStageAndPrepareNext(customerId) {
     const lead = await Lead.findByPk(customer.lead_id, { transaction: t });
     if (!lead) throw new Error("Lead not found");
 
+    const registration = await CustomerRegistration.findOne({
+      where: {
+        customer_id: customerId,
+      },
+    });
+
+    if (!registration) throw new Error("File is not Generated. CS_NO is empty");
+
     const panelQty = lead.number_of_panels || 0;
     const inverterQty = lead.number_of_inverters;
 
